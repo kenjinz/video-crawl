@@ -9,6 +9,7 @@ from discoverer import VideoDiscoverer
 from player import VideoPlayer
 from idm_interactor import IDMInteractor
 from network_monitor import NetworkMonitor
+from paginator import Paginator
 from config import get_site_profile
 
 
@@ -43,6 +44,7 @@ class DownloadOrchestrator:
     async def run(self, page_url: str) -> dict:
         """Run the full download flow for all videos found on page_url.
         
+        If pagination is enabled, processes multiple pages sequentially.
         Returns a summary dict with results.
         """
         self._stop_requested = False
@@ -55,6 +57,7 @@ class DownloadOrchestrator:
             "downloaded": [],
             "failed": [],
             "skipped": [],
+            "pages_processed": 0,
         }
 
         # Step 1: Navigate to the page with video list
@@ -74,28 +77,103 @@ class DownloadOrchestrator:
         # Wait for page to fully render
         await asyncio.sleep(3)
 
-        # Step 2: Discover video links
-        self.log("Discovering video links...")
+        # Determine pagination range
+        paginator = Paginator(self.config, self.log)
+        if paginator.is_enabled():
+            start_page, end_page = paginator.get_page_range()
+            self.log(f"Pagination enabled: pages {start_page} to {end_page}")
+
+            # Navigate to start page if > 1
+            if start_page > 1:
+                success = await paginator.navigate_to_start_page(main_page, page_url)
+                if not success:
+                    self.log("ERROR: Could not navigate to start page")
+                    await main_page.close()
+                    return results
+
+            # Process each page
+            for page_num in range(start_page, end_page + 1):
+                if self._stop_requested:
+                    self.log(f"Stopped by user at page {page_num}")
+                    break
+
+                self.log(f"\n{'='*50}")
+                self.log(f"PAGE {page_num} of {end_page}")
+                self.log(f"{'='*50}")
+
+                # Discover and download videos on current page
+                page_results = await self._process_current_page(main_page, page_url)
+                results["videos_found"] += page_results["found"]
+                results["downloaded"].extend(page_results["downloaded"])
+                results["failed"].extend(page_results["failed"])
+                results["skipped"].extend(page_results["skipped"])
+                results["pages_processed"] += 1
+
+                if self._stop_requested:
+                    break
+
+                # Navigate to next page (unless this is the last page)
+                if page_num < end_page:
+                    next_page = page_num + 1
+                    nav_success = await paginator.navigate_to_page(main_page, page_url, next_page)
+                    if not nav_success:
+                        self.log(f"Could not navigate to page {next_page}. Stopping pagination.")
+                        break
+                    # Wait for new page content to load
+                    await asyncio.sleep(2)
+        else:
+            # No pagination — single page mode (original behavior)
+            page_results = await self._process_current_page(main_page, page_url)
+            results["videos_found"] = page_results["found"]
+            results["downloaded"] = page_results["downloaded"]
+            results["failed"] = page_results["failed"]
+            results["skipped"] = page_results["skipped"]
+            results["pages_processed"] = 1
+
+        # Cleanup
+        await main_page.close()
+        self._current_status = "done"
+
+        # Summary
+        self.log(f"\n{'='*50}")
+        self.log(f"FINAL SUMMARY:")
+        self.log(f"  Pages processed: {results['pages_processed']}")
+        self.log(f"  Total found:     {results['videos_found']}")
+        self.log(f"  Downloaded:      {len(results['downloaded'])}")
+        self.log(f"  Failed:          {len(results['failed'])}")
+        self.log(f"  Skipped:         {len(results['skipped'])}")
+        self.log(f"{'='*50}")
+
+        return results
+
+    async def _process_current_page(self, main_page, page_url: str) -> dict:
+        """Discover and download all videos on the current page.
+        
+        Returns dict with found, downloaded, failed, skipped counts.
+        """
+        page_results = {"found": 0, "downloaded": [], "failed": [], "skipped": []}
+
+        # Discover video links on current page
+        self.log("Discovering video links on current page...")
         discoverer = VideoDiscoverer(self.config, self.log)
         video_links = await discoverer.discover_video_links(main_page, page_url)
 
-        results["videos_found"] = len(video_links)
-        self._progress["total"] = len(video_links)
-        self.log(f"Found {len(video_links)} video links to process")
+        page_results["found"] = len(video_links)
+        self._progress["total"] += len(video_links)
+        self.log(f"Found {len(video_links)} video links on this page")
 
         if not video_links:
-            self.log("No video links found. Check site profile selectors.")
-            await main_page.close()
-            return results
+            self.log("No video links found on this page.")
+            return page_results
 
-        # Step 3: Process each video sequentially
+        # Process each video sequentially
         self._current_status = "downloading"
         for i, video_url in enumerate(video_links):
             if self._stop_requested:
                 self.log(f"Stopped by user at video {i+1}/{len(video_links)}")
                 remaining = video_links[i:]
-                results["skipped"] = remaining
-                self._progress["skipped"] = len(remaining)
+                page_results["skipped"] = remaining
+                self._progress["skipped"] += len(remaining)
                 break
 
             self.log(f"\n--- Video {i+1}/{len(video_links)} ---")
@@ -104,11 +182,11 @@ class DownloadOrchestrator:
             success = await self._process_single_video(video_url)
 
             if success:
-                results["downloaded"].append(video_url)
+                page_results["downloaded"].append(video_url)
                 self._progress["completed"] += 1
                 self.log(f"  ✓ Download triggered successfully")
             else:
-                results["failed"].append(video_url)
+                page_results["failed"].append(video_url)
                 self._progress["failed"] += 1
                 self.log(f"  ✗ Failed to download")
 
@@ -118,20 +196,7 @@ class DownloadOrchestrator:
                 self.log(f"  Waiting {delay}s before next video...")
                 await asyncio.sleep(delay)
 
-        # Cleanup
-        await main_page.close()
-        self._current_status = "done"
-
-        # Summary
-        self.log(f"\n{'='*50}")
-        self.log(f"SUMMARY:")
-        self.log(f"  Total found:  {results['videos_found']}")
-        self.log(f"  Downloaded:   {len(results['downloaded'])}")
-        self.log(f"  Failed:       {len(results['failed'])}")
-        self.log(f"  Skipped:      {len(results['skipped'])}")
-        self.log(f"{'='*50}")
-
-        return results
+        return page_results
 
     async def _process_single_video(self, video_url: str) -> bool:
         """Process a single video: open tab → play → IDM download → close tab.

@@ -94,7 +94,8 @@ c:\Test\idm-crawl\
 ├── idm_interactor.py   # IDM panel detection and interaction
 ├── calibration.py      # One-time IDM selector discovery (DOM diff)
 ├── network_monitor.py  # Network interception + IDM CLI fallback
-├── orchestrator.py     # Download loop coordinator
+├── orchestrator.py     # Download loop coordinator (with pagination)
+├── paginator.py        # Page navigation (clicking page numbers)
 ├── config.py           # Config loading/saving/defaults
 ├── config.json         # User configuration (auto-created)
 ├── requirements.txt    # Python dependencies
@@ -159,10 +160,74 @@ python app.py
 ### GUI Controls:
 - **URL field**: Paste the page containing multiple video links
 - **Download Location**: Where videos will be saved (also configure in IDM settings)
+- **Pagination**: Enable to process multiple pages (set start/end page numbers)
 - **▶ Start Download All**: Discovers videos and starts sequential download
 - **■ Stop**: Stops after current video finishes
 - **🔧 Calibrate IDM**: Run this first to discover IDM's DOM selectors
 - **⚙ Settings**: Configure paths and timeouts
+
+---
+
+## Pagination
+
+For pages that have a pagination component (e.g., 10 videos per page, 10 pages total = 100 videos):
+
+### How It Works:
+1. Check **"Enable pagination"** in the UI
+2. Set **Start page** and **End page** (e.g., 1 to 10)
+3. Optionally set a **Page selector** CSS selector for the pagination links
+4. Click Start — the tool will:
+   - Download all videos on page 1
+   - Click the page 2 link in the pagination component
+   - Download all videos on page 2
+   - Continue until end page is reached
+
+### Configuration in `config.json`:
+```json
+{
+    "pagination": {
+        "enabled": true,
+        "start_page": 1,
+        "end_page": 10,
+        "page_number_selector": ".pagination a, .page-link",
+        "delay_between_pages": 3000
+    }
+}
+```
+
+### Pagination Fields:
+| Field | Description |
+|-------|-------------|
+| `enabled` | Enable/disable pagination (false = single page mode) |
+| `start_page` | First page to process (can skip pages, e.g., start at 3) |
+| `end_page` | Last page to process |
+| `page_number_selector` | CSS selector to find page number links in the pagination bar |
+| `delay_between_pages` | Milliseconds to wait after clicking a page number (for content to load) |
+
+### How Page Navigation Works:
+- The tool finds all elements matching `page_number_selector`
+- Looks for elements whose text content matches the target page number
+- Clicks that element
+- Verifies the page content actually changed (via content fingerprinting)
+- If start_page > 1, navigates to start page first (tries direct click, falls back to sequential)
+
+### Site-Specific Page Selector:
+You can override the page selector per site in site profiles:
+```json
+{
+    "site_profiles": {
+        "mysite.com": {
+            "page_number_selector": ".custom-pager a.page-num"
+        }
+    }
+}
+```
+
+### Edge Cases:
+- **Page link not found**: Logs warning and stops pagination (downloads from pages already processed are kept)
+- **Page didn't change after click**: Retries once with extra wait, then proceeds anyway
+- **Start page > 1**: Clicks directly to start page; if that fails, navigates sequentially 1→2→3→...→start
+- **Stop requested mid-page**: Finishes current video, then stops (doesn't abandon mid-download)
 
 ---
 
@@ -443,11 +508,20 @@ This section preserves the full context of design discussions for future debuggi
 - `/n` flag = silent mode (no questions asked)
 
 ### `orchestrator.py` — Main Loop
-- Discovers links → iterates sequentially
+- If pagination enabled: wraps per-page processing in a page loop
+- Per page: discover links → download all → navigate to next page via paginator
 - Per video: new tab → network monitor start → navigate → wait for video → play → wait for IDM → interact → fallback → close tab
-- `request_stop()`: Sets flag checked between videos (graceful stop)
+- `request_stop()`: Sets flag checked between videos AND between pages (graceful stop)
 - Generates filenames from URL path + resolution + content type
-- Reports summary at end (downloaded/failed/skipped counts)
+- Reports summary at end (pages processed, downloaded/failed/skipped counts)
+
+### `paginator.py` — Page Navigation
+- `navigate_to_page(page, url, target)`: Finds page number link by matching element text content to target number, clicks it
+- `_get_content_fingerprint()`: Captures page title + first 20 link hrefs + body text length to detect page changes
+- `get_current_page()`: Detects active page by looking for `active`/`current`/`selected` class, `aria-current`, or non-link elements (span/strong) in pagination container
+- `navigate_to_start_page()`: If start > 1, tries direct click first, then sequential navigation
+- `_get_selector()`: Checks site profile for `page_number_selector`, falls back to global pagination config
+- Also checks parent `<li>` elements (some pagination wraps links in list items)
 
 ---
 

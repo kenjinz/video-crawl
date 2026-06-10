@@ -17,6 +17,13 @@ DEFAULT_CONFIG = {
     "timeout_video_play": 5000,
     "timeout_idm_panel": 8000,
     "timeout_between_videos": 3000,
+    "pagination": {
+        "enabled": False,
+        "start_page": 1,
+        "end_page": 1,
+        "page_number_selector": ".pagination a, .page-link, .pager a, a[href*='page'], [class*='pagination'] a",
+        "delay_between_pages": 3000,
+    },
     "idm_selectors": {
         "panel_container": "",
         "resolution_items": "",

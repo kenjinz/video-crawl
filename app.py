@@ -65,6 +65,39 @@ class App:
         browse_btn = ttk.Button(path_frame, text="Browse...", command=self._browse_path)
         browse_btn.pack(side=tk.LEFT)
 
+        # --- Pagination Section ---
+        pagination_frame = ttk.LabelFrame(main_frame, text="Pagination", padding=5)
+        pagination_frame.pack(fill=tk.X, pady=(0, 10))
+
+        self._pagination_enabled_var = tk.BooleanVar(
+            value=self.config.get("pagination", {}).get("enabled", False)
+        )
+        ttk.Checkbutton(
+            pagination_frame, text="Enable pagination",
+            variable=self._pagination_enabled_var
+        ).pack(side=tk.LEFT, padx=(0, 15))
+
+        ttk.Label(pagination_frame, text="Start page:").pack(side=tk.LEFT, padx=(0, 3))
+        self._start_page_var = tk.StringVar(
+            value=str(self.config.get("pagination", {}).get("start_page", 1))
+        )
+        ttk.Entry(pagination_frame, textvariable=self._start_page_var, width=5).pack(
+            side=tk.LEFT, padx=(0, 10))
+
+        ttk.Label(pagination_frame, text="End page:").pack(side=tk.LEFT, padx=(0, 3))
+        self._end_page_var = tk.StringVar(
+            value=str(self.config.get("pagination", {}).get("end_page", 1))
+        )
+        ttk.Entry(pagination_frame, textvariable=self._end_page_var, width=5).pack(
+            side=tk.LEFT, padx=(0, 10))
+
+        ttk.Label(pagination_frame, text="Page selector:").pack(side=tk.LEFT, padx=(0, 3))
+        self._page_selector_var = tk.StringVar(
+            value=self.config.get("pagination", {}).get("page_number_selector", "")
+        )
+        ttk.Entry(pagination_frame, textvariable=self._page_selector_var, width=30).pack(
+            side=tk.LEFT, fill=tk.X, expand=True)
+
         # --- Control Buttons ---
         ctrl_frame = ttk.Frame(main_frame)
         ctrl_frame.pack(fill=tk.X, pady=(0, 10))
@@ -200,8 +233,32 @@ class App:
         download_dir = self._path_var.get().strip()
         if download_dir:
             self.config["download_dir"] = download_dir
-            save_config(self.config)
-            ensure_download_dir(self.config)
+
+        # Update pagination settings from UI
+        try:
+            start_page = int(self._start_page_var.get())
+            end_page = int(self._end_page_var.get())
+        except ValueError:
+            messagebox.showerror("Invalid", "Page numbers must be integers.")
+            return
+
+        if start_page < 1 or end_page < 1:
+            messagebox.showerror("Invalid", "Page numbers must be >= 1.")
+            return
+        if end_page < start_page:
+            messagebox.showerror("Invalid", "End page must be >= start page.")
+            return
+
+        self.config.setdefault("pagination", {})
+        self.config["pagination"]["enabled"] = self._pagination_enabled_var.get()
+        self.config["pagination"]["start_page"] = start_page
+        self.config["pagination"]["end_page"] = end_page
+        page_selector = self._page_selector_var.get().strip()
+        if page_selector:
+            self.config["pagination"]["page_number_selector"] = page_selector
+
+        save_config(self.config)
+        ensure_download_dir(self.config)
 
         self._running = True
         self._start_btn.config(state=tk.DISABLED)
