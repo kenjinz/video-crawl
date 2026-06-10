@@ -11,6 +11,7 @@ A Python desktop tool that automates downloading videos from any page using Inte
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Usage](#usage)
+- [Pagination](#pagination)
 - [Calibration (First-Time Setup)](#calibration-first-time-setup)
 - [Configuration](#configuration)
 - [Site Profiles](#site-profiles)
@@ -18,6 +19,7 @@ A Python desktop tool that automates downloading videos from any page using Inte
 - [Design Decisions & Context](#design-decisions--context)
 - [Known Risks & Mitigations](#known-risks--mitigations)
 - [How Each Module Works (for debugging)](#how-each-module-works-for-debugging)
+- [Development Notes](#development-notes)
 
 ---
 
@@ -527,7 +529,11 @@ This section preserves the full context of design discussions for future debuggi
 
 ## Development Notes
 
-### Testing Without IDM (current machine)
+### Testing Without IDM (development machine)
+This project was developed on a work machine that does NOT have IDM installed.
+The code was written, structured, and committed here, then pushed to GitHub to be
+cloned and run on the home machine which has IDM + Chrome + IDM extension.
+
 These components work without IDM installed:
 - ✅ Tkinter GUI launches
 - ✅ Playwright opens Chrome (without extensions)
@@ -535,6 +541,7 @@ These components work without IDM installed:
 - ✅ Play button trigger strategies work
 - ✅ Network interception captures video URLs
 - ✅ Config loading/saving
+- ✅ Pagination navigation (clicking page numbers)
 
 These require the home machine with IDM:
 - ❌ IDM extension loading in browser
@@ -572,3 +579,49 @@ These require the home machine with IDM:
 ## License
 Personal use tool. Not intended for distribution or commercial use.
 IDM is proprietary software — ensure you have a valid IDM license.
+
+---
+
+## Original Discussion Context (for future debugging)
+
+This section preserves the full requirements discussion in case the project needs
+debugging or modification in a future session on a different machine.
+
+### Requirements Summary
+- **Goal**: Go to any video website page that lists multiple videos, automatically
+  click each one, and use IDM's browser extension to download at highest resolution.
+- **Target sites**: YouTube, Streamtape, and any site with embedded videos that IDM
+  can detect. Not limited to one site.
+- **IDM interaction**: Primarily via IDM's Chrome extension panel (not CLI), because
+  the extension handles cookies/headers/DRM natively within the browser session.
+- **Authentication**: No login needed — all target content is public.
+- **Page navigation pattern**: Clicking a video opens in a new tab → download → close tab.
+- **Concurrency**: Sequential (one video at a time).
+- **Pagination**: Optional. When enabled, processes page-by-page (download all on
+  page N, click page N+1, repeat). User configures start/end page and CSS selector
+  for page number links.
+- **Ad filtering**: AdGuard AdBlocker extension loaded alongside IDM to prevent
+  ads from being mistakenly identified as video links.
+- **UI**: Tkinter desktop GUI (lightweight, built into Python, no extra deps).
+- **Download location**: Configurable in both the tool's config AND IDM's settings
+  (IDM's setting is what actually controls where files land).
+
+### Key Technical Decisions Made During Discussion
+1. **Playwright + real Chrome** (not Selenium) — better extension support, modern API
+2. **IDM extension panel as primary** — handles 95%+ of sites vs 30% for CLI-only
+3. **Network interception as fallback** — captures video URLs for IDM CLI when panel fails
+4. **Calibration mode** — DOM diff approach because IDM's panel selectors are proprietary
+5. **IDM silent mode** — eliminates need for pywinauto/OS dialog automation
+6. **Multi-strategy video play trigger** — 5 strategies for different player implementations
+7. **Site profiles** — JSON-based per-site config without code changes
+8. **Pagination via page number click** — user configures start/end page in UI
+9. **AdGuard** (not uBlock Origin) — user's preferred ad blocker
+10. **Headed mode required** — Chrome extensions don't load in headless Playwright
+
+### What Was NOT Built (out of scope)
+- No login/authentication handling
+- No parallel downloads
+- No video format conversion
+- No playlist expansion (YouTube playlists, etc.)
+- No CLI mode (GUI only)
+- No auto-detection of IDM panel without calibration first
