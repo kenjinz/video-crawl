@@ -3,7 +3,7 @@
     "download_dir": "C:\\Downloads\\Videos",
     "chrome_user_data_dir": "",
     "idm_extension_path": "",
-    "ublock_extension_path": "",
+    "adguard_extension_path": "",
     "timeout_page_load": 30000,
     "timeout_video_play": 5000,
     "timeout_idm_panel": 8000,

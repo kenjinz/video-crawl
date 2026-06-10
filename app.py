@@ -9,7 +9,7 @@ from typing import Optional
 
 from config import (
     load_config, save_config, auto_detect_idm_extension_path,
-    auto_detect_ublock_extension_path, ensure_download_dir
+    auto_detect_adguard_extension_path, ensure_download_dir
 )
 from browser import BrowserManager
 from orchestrator import DownloadOrchestrator
@@ -157,12 +157,12 @@ class App:
                     save_config(self.config)
                     self._log_message(f"Auto-detected IDM extension: {detected}")
 
-            if not self.config.get("ublock_extension_path"):
-                detected = auto_detect_ublock_extension_path()
+            if not self.config.get("adguard_extension_path"):
+                detected = auto_detect_adguard_extension_path()
                 if detected:
-                    self.config["ublock_extension_path"] = detected
+                    self.config["adguard_extension_path"] = detected
                     save_config(self.config)
-                    self._log_message(f"Auto-detected uBlock Origin: {detected}")
+                    self._log_message(f"Auto-detected AdGuard AdBlocker: {detected}")
 
             # Show setup message
             self._show_first_run_dialog()
@@ -447,15 +447,15 @@ class SettingsDialog:
         ttk.Button(ext_frame, text="Auto-Detect", command=self._auto_detect_ext).pack(
             side=tk.LEFT, padx=(5, 0))
 
-        # uBlock Extension Path
-        ttk.Label(frame, text="uBlock Origin Extension Path (optional):").pack(anchor=tk.W)
-        self._ublock_path_var = tk.StringVar(value=self.config.get("ublock_extension_path", ""))
-        ublock_frame = ttk.Frame(frame)
-        ublock_frame.pack(fill=tk.X, pady=(0, 10))
-        ttk.Entry(ublock_frame, textvariable=self._ublock_path_var, width=60).pack(
+        # AdGuard Extension Path
+        ttk.Label(frame, text="AdGuard AdBlocker Extension Path (optional):").pack(anchor=tk.W)
+        self._adguard_path_var = tk.StringVar(value=self.config.get("adguard_extension_path", ""))
+        adguard_frame = ttk.Frame(frame)
+        adguard_frame.pack(fill=tk.X, pady=(0, 10))
+        ttk.Entry(adguard_frame, textvariable=self._adguard_path_var, width=60).pack(
             side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(ublock_frame, text="Browse", command=self._browse_ublock).pack(side=tk.LEFT)
-        ttk.Button(ublock_frame, text="Auto-Detect", command=self._auto_detect_ublock).pack(
+        ttk.Button(adguard_frame, text="Browse", command=self._browse_adguard).pack(side=tk.LEFT)
+        ttk.Button(adguard_frame, text="Auto-Detect", command=self._auto_detect_adguard).pack(
             side=tk.LEFT, padx=(5, 0))
 
         # Chrome User Data Dir
@@ -507,10 +507,10 @@ class SettingsDialog:
         if path:
             self._ext_path_var.set(path)
 
-    def _browse_ublock(self):
-        path = filedialog.askdirectory(title="Select uBlock Origin Extension Directory")
+    def _browse_adguard(self):
+        path = filedialog.askdirectory(title="Select AdGuard AdBlocker Extension Directory")
         if path:
-            self._ublock_path_var.set(path)
+            self._adguard_path_var.set(path)
 
     def _browse_chrome(self):
         path = filedialog.askdirectory(title="Select Chrome User Data Directory")
@@ -525,18 +525,18 @@ class SettingsDialog:
         else:
             messagebox.showwarning("Not Found", "Could not auto-detect IDM extension path.")
 
-    def _auto_detect_ublock(self):
-        detected = auto_detect_ublock_extension_path()
+    def _auto_detect_adguard(self):
+        detected = auto_detect_adguard_extension_path()
         if detected:
-            self._ublock_path_var.set(detected)
-            messagebox.showinfo("Found", f"uBlock Origin detected:\n{detected}")
+            self._adguard_path_var.set(detected)
+            messagebox.showinfo("Found", f"AdGuard AdBlocker detected:\n{detected}")
         else:
-            messagebox.showwarning("Not Found", "Could not auto-detect uBlock Origin path.")
+            messagebox.showwarning("Not Found", "Could not auto-detect AdGuard AdBlocker path.")
 
     def _save(self):
         self.config["idm_path"] = self._idm_path_var.get()
         self.config["idm_extension_path"] = self._ext_path_var.get()
-        self.config["ublock_extension_path"] = self._ublock_path_var.get()
+        self.config["adguard_extension_path"] = self._adguard_path_var.get()
         self.config["chrome_user_data_dir"] = self._chrome_dir_var.get()
 
         try:

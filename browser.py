@@ -7,7 +7,7 @@ from playwright.async_api import async_playwright, BrowserContext, Playwright
 
 
 class BrowserManager:
-    """Manages Playwright browser with IDM and uBlock extensions loaded."""
+    """Manages Playwright browser with IDM and AdGuard extensions loaded."""
 
     def __init__(self, config: dict, log_callback=None):
         self.config = config
@@ -65,10 +65,10 @@ class BrowserManager:
             self.log("WARNING: IDM extension path not set or not found. "
                      "IDM panel will not be available.")
 
-        ublock_ext_path = self.config.get("ublock_extension_path", "")
-        if ublock_ext_path and os.path.isdir(ublock_ext_path):
-            extension_paths.append(ublock_ext_path)
-            self.log(f"Loading uBlock Origin from: {ublock_ext_path}")
+        adguard_ext_path = self.config.get("adguard_extension_path", "")
+        if adguard_ext_path and os.path.isdir(adguard_ext_path):
+            extension_paths.append(adguard_ext_path)
+            self.log(f"Loading AdGuard AdBlocker from: {adguard_ext_path}")
 
         if extension_paths:
             paths_str = ",".join(extension_paths)

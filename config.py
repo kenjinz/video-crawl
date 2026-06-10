@@ -12,7 +12,7 @@ DEFAULT_CONFIG = {
     "download_dir": "C:\\Downloads\\Videos",
     "chrome_user_data_dir": "",
     "idm_extension_path": "",
-    "ublock_extension_path": "",
+    "adguard_extension_path": "",
     "timeout_page_load": 30000,
     "timeout_video_play": 5000,
     "timeout_idm_panel": 8000,
@@ -126,18 +126,18 @@ def auto_detect_idm_extension_path() -> str:
     return ""
 
 
-def auto_detect_ublock_extension_path() -> str:
-    """Try to auto-detect uBlock Origin Chrome extension path."""
+def auto_detect_adguard_extension_path() -> str:
+    """Try to auto-detect AdGuard AdBlocker Chrome extension path."""
     user_profile = os.environ.get("USERPROFILE", "")
     if not user_profile:
         return ""
 
-    # uBlock Origin extension ID
+    # AdGuard AdBlocker extension ID
     chrome_ext_base = os.path.join(
         user_profile,
         "AppData", "Local", "Google", "Chrome",
         "User Data", "Default", "Extensions",
-        "cjpalhdlnbpafiamejdnhcphjbkeiagm"
+        "bgnkhhnnamicmpeenaelnjfhikgbkllg"
     )
 
     if os.path.isdir(chrome_ext_base):

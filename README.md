@@ -52,7 +52,7 @@ A Python desktop tool that automates downloading videos from any page using Inte
 
 **Flow:**
 1. User pastes a page URL (e.g., a page with multiple video thumbnails)
-2. Tool opens Chrome with IDM extension + uBlock Origin loaded
+2. Tool opens Chrome with IDM extension + AdGuard AdBlocker loaded
 3. Navigates to the page and discovers all video links
 4. For EACH video (sequentially):
    - Opens it in a new tab
@@ -113,8 +113,8 @@ c:\Test\idm-crawl\
 3. **Google Chrome** installed
 4. **IDM Chrome Extension** installed and enabled in Chrome
    - Extension ID: `ngpampappnmepgilojfohadhhmbhlaek`
-5. **uBlock Origin** (optional but recommended for ad filtering)
-   - Extension ID: `cjpalhdlnbpafiamejdnhcphjbkeiagm`
+5. **AdGuard AdBlocker** (optional but recommended for ad filtering)
+   - Extension ID: `bgnkhhnnamicmpeenaelnjfhikgbkllg`
 
 ### IDM Configuration (ONE-TIME, CRITICAL)
 Without this, IDM will show popup dialogs that the automation cannot handle:
@@ -281,7 +281,7 @@ To find these manually: Open Chrome DevTools (F12) on a video page with IDM acti
     "download_dir": "C:\\Downloads\\Videos",
     "chrome_user_data_dir": "",        // Empty = uses temp profile
     "idm_extension_path": "",          // Auto-detected or set manually
-    "ublock_extension_path": "",       // Auto-detected or set manually
+    "adguard_extension_path": "",       // Auto-detected or set manually
     "timeout_page_load": 30000,        // ms to wait for page load
     "timeout_video_play": 5000,        // ms to wait for video element
     "timeout_idm_panel": 8000,         // ms to wait for IDM panel to appear
@@ -296,7 +296,7 @@ The tool tries to auto-detect extension paths from:
 ```
 C:\Users\{username}\AppData\Local\Google\Chrome\User Data\Default\Extensions\
 ├── ngpampappnmepgilojfohadhhmbhlaek\{version}\   ← IDM extension
-└── cjpalhdlnbpafiamejdnhcphjbkeiagm\{version}\   ← uBlock Origin
+└── bgnkhhnnamicmpeenaelnjfhikgbkllg\{version}\   ← AdGuard AdBlocker
 ```
 
 If auto-detection fails (e.g., you use a non-default Chrome profile), set the path manually in Settings.
@@ -407,10 +407,10 @@ This section preserves the full context of design discussions for future debuggi
 - Avoids IDM queue management complexity
 - Easier to debug when things go wrong
 
-### Why uBlock Origin?
+### Why AdGuard AdBlocker?
 - Pages with videos often have ads/popups
 - Ad links can look like video links (same `<a>` with `<img>` pattern)
-- uBlock filters ad elements from the DOM before the discoverer scans it
+- AdGuard filters ad elements from the DOM before the discoverer scans it
 - Prevents popup windows from interfering with automation
 
 ### Why Headed Mode?
