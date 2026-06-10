@@ -1,0 +1,58 @@
+{
+    "idm_path": "C:\\Program Files (x86)\\Internet Download Manager\\IDMan.exe",
+    "download_dir": "C:\\Downloads\\Videos",
+    "chrome_user_data_dir": "",
+    "idm_extension_path": "",
+    "ublock_extension_path": "",
+    "timeout_page_load": 30000,
+    "timeout_video_play": 5000,
+    "timeout_idm_panel": 8000,
+    "timeout_between_videos": 3000,
+    "idm_selectors": {
+        "panel_container": "",
+        "resolution_items": "",
+        "download_button": "",
+        "calibrated": false
+    },
+    "site_profiles": {
+        "default": {
+            "video_link_selector": "a[href*='video'], a[href*='watch'], a[href*='play'], a[href*='/v/']",
+            "video_link_patterns": ["/watch", "/video", "/embed", "/play", "/v/"],
+            "thumbnail_selector": "a:has(img)",
+            "play_button_selectors": [
+                "video",
+                "[aria-label*='Play' i]",
+                ".ytp-play-button",
+                ".vjs-big-play-button",
+                ".play-button",
+                ".btn-play",
+                "button[title*='Play' i]",
+                ".plyr__control--overlaid"
+            ],
+            "exclude_patterns": ["*ad*", "*sponsor*", "*promo*", "*banner*", "javascript:"]
+        },
+        "youtube.com": {
+            "video_link_selector": "a#video-title, ytd-thumbnail a, a.yt-simple-endpoint[href*='/watch']",
+            "video_link_patterns": ["/watch?v="],
+            "thumbnail_selector": "ytd-thumbnail a",
+            "play_button_selectors": [
+                ".ytp-play-button",
+                ".ytp-large-play-button",
+                "video"
+            ],
+            "exclude_patterns": ["/shorts/", "*ad*", "#shorts"]
+        },
+        "streamtape.com": {
+            "video_link_selector": "a[href*='/v/'], a[href*='/e/']",
+            "video_link_patterns": ["/v/", "/e/"],
+            "thumbnail_selector": "a:has(img)",
+            "play_button_selectors": [
+                ".play-button",
+                "#videolink",
+                "video",
+                ".plyr__control--overlaid"
+            ],
+            "exclude_patterns": ["*ad*", "*popup*"]
+        }
+    }
+}
