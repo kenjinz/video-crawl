@@ -25,32 +25,73 @@ class VideoDiscoverer:
         self.log(f"Using site profile for: {urlparse(page_url).netloc}")
 
         # Collect links from multiple strategies
-        all_links = set()
 
-        # Strategy 1: CSS selector from site profile
+        # Strategy 1: CSS selector — explicitly configured, results are trusted as-is
         selector_links = await self._find_by_selector(page, profile, page_url)
-        all_links.update(selector_links)
         self.log(f"  Selector strategy found: {len(selector_links)} links")
 
-        # Strategy 2: URL pattern matching on all <a> tags
+        # Strategy 2: URL pattern matching — hrefs already contain a video pattern
         pattern_links = await self._find_by_url_patterns(page, profile, page_url)
-        all_links.update(pattern_links)
         self.log(f"  Pattern strategy found: {len(pattern_links)} links")
 
-        # Strategy 3: Thumbnail proximity (links containing images)
-        thumbnail_links = await self._find_by_thumbnails(page, profile, page_url)
-        all_links.update(thumbnail_links)
-        self.log(f"  Thumbnail strategy found: {len(thumbnail_links)} links")
+        # Strategy 3: Thumbnail proximity — noisiest; filter by video_link_patterns
+        thumbnail_links_raw = await self._find_by_thumbnails(page, profile, page_url)
+        self.log(f"  Thumbnail strategy found (raw): {len(thumbnail_links_raw)} links")
+        video_patterns = profile.get("video_link_patterns", [])
+        if video_patterns and thumbnail_links_raw:
+            thumbnail_links = [
+                url for url in thumbnail_links_raw
+                if any(p.lower() in url.lower() for p in video_patterns)
+            ]
+            if len(thumbnail_links) != len(thumbnail_links_raw):
+                self.log(
+                    f"  Thumbnail strategy after pattern filter: {len(thumbnail_links)} links "
+                    f"(dropped {len(thumbnail_links_raw) - len(thumbnail_links)})"
+                )
+        else:
+            thumbnail_links = thumbnail_links_raw
+
+        all_links = set(selector_links) | set(pattern_links) | set(thumbnail_links)
 
         # Filter out excluded patterns
         filtered = self._filter_excluded(list(all_links), profile)
         self.log(f"  After filtering exclusions: {len(filtered)} links")
+
+        # Hard gate: only keep URLs that match at least one video_link_pattern.
+        # This is enforced on ALL strategies so no stray category/author/nav
+        # links can slip through to the orchestrator.
+        video_patterns = profile.get("video_link_patterns", [])
+        if video_patterns:
+            before = len(filtered)
+            filtered = [
+                url for url in filtered
+                if any(p.lower() in url.lower() for p in video_patterns)
+            ]
+            # Also drop bare index pages — URLs that end with exactly the
+            # pattern and have no slug after it (e.g. /video/ with no slug).
+            # After rstrip('/'), a detail page ends with the slug, not the pattern.
+            filtered = [
+                url for url in filtered
+                if not any(
+                    url.rstrip("/").endswith(p.rstrip("/"))
+                    for p in video_patterns
+                )
+            ]
+            self.log(
+                f"  Pattern gate: {len(filtered)} kept"
+                + (f" ({before - len(filtered)} removed)" if before != len(filtered) else "")
+            )
 
         # Deduplicate and sort
         unique_links = list(set(filtered))
         unique_links.sort()
 
         self.log(f"Total unique video links found: {len(unique_links)}")
+        if unique_links:
+            for url in unique_links[:5]:
+                self.log(f"  -> {url}")
+            if len(unique_links) > 5:
+                self.log(f"  ... and {len(unique_links) - 5} more")
         return unique_links
 
     async def _find_by_selector(self, page: Page, profile: dict, base_url: str) -> List[str]:

@@ -1,8 +1,16 @@
-"""Paginator - handles navigating between pages via clicking page number links."""
+"""Paginator - handles navigating between pages.
+
+Supports two modes depending on the site profile:
+  1. URL-template mode: constructs the page URL from a template string
+     (``pagination_url_template`` in the site profile).  Fast and reliable.
+     e.g. "{base}page/{n}/" for example-site.com.
+  2. Link-click mode (legacy): finds a page-number link in the DOM and clicks it.
+"""
 
 import asyncio
 import re
 from typing import Optional, List, Dict
+from urllib.parse import urlparse, urljoin
 from playwright.async_api import Page
 
 from config import get_site_profile
@@ -90,13 +98,44 @@ class Paginator:
         return current
 
     async def navigate_to_page(self, page: Page, page_url: str, target_page: int) -> bool:
-        """Navigate to a specific page number by clicking the corresponding link.
-        
+        """Navigate to a specific page number.
+
+        Uses URL-template navigation when the site profile provides
+        ``pagination_url_template``; otherwise falls back to clicking the
+        page-number link in the DOM.
+
         Returns True if navigation was successful.
         """
+        template = self._get_url_template(page_url)
+        if template:
+            return await self._navigate_via_url(page, page_url, target_page, template)
+
+        # Legacy: click-based navigation
+        return await self._navigate_via_click(page, page_url, target_page)
+
+    async def _navigate_via_url(
+        self, page: Page, page_url: str, target_page: int, template: str
+    ) -> bool:
+        """Navigate by constructing the target URL from a template."""
+        base = self._strip_page_suffix(page_url)
+        url = template.replace("{base}", base).replace("{n}", str(target_page))
+        self.log(f"  Navigating to {url}")
+        try:
+            await page.goto(
+                url,
+                wait_until="domcontentloaded",
+                timeout=self._pagination_config.get("delay_between_pages", 3000) + 10000,
+            )
+            await asyncio.sleep(1)
+            return True
+        except Exception as e:
+            self.log(f"  ERROR navigating to page {target_page}: {e}")
+            return False
+
+    async def _navigate_via_click(self, page: Page, page_url: str, target_page: int) -> bool:
+        """Legacy link-click navigation (original implementation)."""
         selector = self._get_selector(page_url)
         delay = self._pagination_config.get("delay_between_pages", 3000)
-
         self.log(f"  Navigating to page {target_page}...")
 
         # Take content fingerprint before clicking to detect change
@@ -131,8 +170,10 @@ class Paginator:
 
     async def navigate_to_start_page(self, page: Page, page_url: str) -> bool:
         """Navigate from page 1 to the configured start page.
-        
-        If start_page > 1, clicks through pages sequentially to reach it.
+
+        For URL-template sites this is a single goto(); for click-based sites
+        it tries a direct click first, then navigates sequentially.
+
         Returns True if start page was reached.
         """
         start_page = self._pagination_config.get("start_page", 1)
@@ -142,7 +183,11 @@ class Paginator:
 
         self.log(f"Navigating to start page {start_page}...")
 
-        # Try direct click to start page first
+        template = self._get_url_template(page_url)
+        if template:
+            return await self._navigate_via_url(page, page_url, start_page, template)
+
+        # Legacy click-based: try direct click, then sequential
         selector = self._get_selector(page_url)
         clicked = await self._click_page_number(page, selector, start_page)
 
@@ -241,6 +286,18 @@ class Paginator:
             }
         """)
         return fingerprint
+
+    def _get_url_template(self, page_url: str) -> str:
+        """Return the pagination URL template from the site profile, or empty string."""
+        profile = get_site_profile(self.config, page_url)
+        return profile.get("pagination_url_template", "")
+
+    @staticmethod
+    def _strip_page_suffix(url: str) -> str:
+        """Remove an existing /page/N/ suffix so the base URL can be reused."""
+        url = url.rstrip("/") + "/"
+        url = re.sub(r"page/\d+/", "", url)
+        return url
 
     def _get_selector(self, page_url: str) -> str:
         """Get the pagination selector for the current site."""

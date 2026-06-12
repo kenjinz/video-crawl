@@ -1,4 +1,4 @@
-"""Configuration management for IDM Video Auto-Downloader."""
+"""Configuration management for Video Auto-Downloader."""
 
 import json
 import os
@@ -7,15 +7,18 @@ from pathlib import Path
 
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
+# Keys removed when IDM support was replaced with yt-dlp. Silently dropped on
+# first load so existing config.json files don't cause errors.
+_IDM_REMOVED_KEYS = {"idm_path", "idm_extension_path", "idm_selectors", "timeout_idm_panel"}
+
 DEFAULT_CONFIG = {
-    "idm_path": "C:\\Program Files (x86)\\Internet Download Manager\\IDMan.exe",
     "download_dir": "C:\\Downloads\\Videos",
     "chrome_user_data_dir": "",
-    "idm_extension_path": "",
     "adguard_extension_path": "",
-    "timeout_page_load": 30000,
-    "timeout_video_play": 5000,
-    "timeout_idm_panel": 8000,
+    "yt_dlp_format": "bv*+ba/b",
+    "yt_dlp_merge_format": "mp4",
+    "timeout_page_load": 60000,
+    "timeout_video_play": 10000,
     "timeout_between_videos": 3000,
     "pagination": {
         "enabled": False,
@@ -24,16 +27,10 @@ DEFAULT_CONFIG = {
         "page_number_selector": ".pagination a, .page-link, .pager a, a[href*='page'], [class*='pagination'] a",
         "delay_between_pages": 3000,
     },
-    "idm_selectors": {
-        "panel_container": "",
-        "resolution_items": "",
-        "download_button": "",
-        "calibrated": False,
-    },
     "site_profiles": {
         "default": {
             "video_link_selector": "a[href*='video'], a[href*='watch'], a[href*='play'], a[href*='/v/']",
-            "video_link_patterns": ["/watch", "/video", "/embed", "/play", "/v/"],
+            "video_link_patterns": ["/watch", "/video/", "/embed", "/play", "/v/"],
             "thumbnail_selector": "a:has(img)",
             "play_button_selectors": [
                 "video",
@@ -46,7 +43,23 @@ DEFAULT_CONFIG = {
                 ".plyr__control--overlaid",
             ],
             "exclude_patterns": ["*ad*", "*sponsor*", "*promo*", "*banner*", "javascript:"],
-        }
+        },
+        # Profile for ViewTube-theme WordPress sites.
+        # Matched by URL path, not domain — works with any domain that uses
+        # /video-category/ listing pages and /video/slug/ detail pages.
+        "/video-category/": {
+            # Thumbnail link on each video card — wraps the <img> and points to /video/slug/
+            "video_link_selector": ".video-thumbnail a",
+            "video_link_patterns": ["/video/"],
+            "play_button_selectors": [],
+            "exclude_patterns": [],
+            # Disable thumbnail fallback — .video-thumbnail a already finds the right links
+            "thumbnail_selector": "",
+            # <a> labeled "DL" on the detail page — direct .mp4 link
+            "direct_link_selector": "a.dl-btn, a[href$='.mp4']",
+            # URL-template pagination: {base} = category URL, {n} = page number
+            "pagination_url_template": "{base}page/{n}/",
+        },
     },
 }
 
@@ -60,8 +73,20 @@ def load_config() -> dict:
     with open(CONFIG_FILE, "r", encoding="utf-8") as f:
         config = json.load(f)
 
-    # Merge with defaults for any missing keys
+    # Silently drop keys that were removed when IDM support was replaced
+    removed = _IDM_REMOVED_KEYS & config.keys()
+    if removed:
+        for key in removed:
+            del config[key]
+
+    # site_profiles from disk are DISCARDED — code defaults in this file are
+    # always authoritative.  This ensures selector/pattern fixes take effect
+    # immediately without requiring users to delete config.json.
+    # Non-profile user settings (download_dir, timeouts, pagination, etc.)
+    # are still merged from disk as normal.
+    config.pop("site_profiles", None)
     merged = _deep_merge(DEFAULT_CONFIG, config)
+    save_config(merged)
     return merged
 
 
@@ -83,47 +108,33 @@ def _deep_merge(defaults: dict, overrides: dict) -> dict:
 
 
 def get_site_profile(config: dict, url: str) -> dict:
-    """Get the most specific site profile for a given URL."""
+    """Get the most specific site profile for a given URL.
+
+    Profile keys are matched in two ways:
+      - Domain key  (e.g. "example.com")  — matched against the URL's hostname.
+      - Path key    (e.g. "/video-category/") — matched against the URL's full
+        path, so one profile covers any domain running the same CMS/theme.
+    """
     profiles = config.get("site_profiles", {})
 
-    # Check for domain-specific profile
     from urllib.parse import urlparse
     parsed = urlparse(url)
     domain = parsed.netloc.lower()
+    path   = parsed.path.lower()
 
-    # Try exact domain match, then partial match
     for profile_key in profiles:
         if profile_key == "default":
             continue
-        if profile_key in domain:
-            return profiles[profile_key]
+        if profile_key.startswith("/"):
+            # Path-based key: match against the URL path
+            if profile_key.lower() in path:
+                return profiles[profile_key]
+        else:
+            # Domain-based key: match against hostname
+            if profile_key.lower() in domain:
+                return profiles[profile_key]
 
     return profiles.get("default", DEFAULT_CONFIG["site_profiles"]["default"])
-
-
-def auto_detect_idm_extension_path() -> str:
-    """Try to auto-detect IDM Chrome extension path."""
-    # Common locations for Chrome extensions on Windows
-    user_profile = os.environ.get("USERPROFILE", "")
-    if not user_profile:
-        return ""
-
-    chrome_ext_base = os.path.join(
-        user_profile,
-        "AppData", "Local", "Google", "Chrome",
-        "User Data", "Default", "Extensions",
-        "ngpampappnmepgilojfohadhhmbhlaek"
-    )
-
-    if os.path.isdir(chrome_ext_base):
-        # Get the latest version folder
-        versions = glob.glob(os.path.join(chrome_ext_base, "*"))
-        if versions:
-            # Sort by modification time, return latest
-            versions.sort(key=os.path.getmtime, reverse=True)
-            return versions[0]
-
-    return ""
 
 
 def auto_detect_adguard_extension_path() -> str:

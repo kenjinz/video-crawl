@@ -3,7 +3,9 @@
 import asyncio
 import re
 from typing import Optional, Dict, List, Tuple
-from playwright.async_api import Page
+from playwright.async_api import Page, Frame
+
+import idm_detect
 
 
 class IDMInteractor:
@@ -16,15 +18,17 @@ class IDMInteractor:
         self.config = config
         self.log = log_callback or print
         self._selectors = config.get("idm_selectors", {})
+        self._panel_frame: Optional[Frame] = None
+        self._panel_markers: List[Dict] = []
 
     async def find_and_download(self, page: Page) -> bool:
         """Find IDM panel on page and trigger download at highest resolution.
-        
+
         Returns True if download was triggered, False otherwise.
         """
         timeout_ms = self.config.get("timeout_idm_panel", 8000)
 
-        # Wait for IDM panel to appear
+        # Wait for IDM panel to appear (scans all frames)
         panel_found = await self._wait_for_idm_panel(page, timeout_ms)
         if not panel_found:
             self.log("  IDM panel not detected")
@@ -46,192 +50,160 @@ class IDMInteractor:
         return False
 
     async def _wait_for_idm_panel(self, page: Page, timeout_ms: int) -> bool:
-        """Wait for IDM panel to appear in the DOM."""
-        # If we have calibrated selectors, use them
-        panel_selector = self._selectors.get("panel_container", "")
-        if panel_selector and self._selectors.get("calibrated", False):
+        """Wait for IDM panel to appear in any frame (main page or extension iframe)."""
+        # Lock scrolling FIRST - IDM hides the panel on any scroll event.
+        await idm_detect.freeze_scroll(page, log=self.log)
+        # Continuous watchdog: re-lock every 500 ms to cover late-spawned iframes
+        # and any reassignment of scroll APIs by player JS while we wait.
+        watchdog = asyncio.create_task(idm_detect.lock_scroll_continuously(page))
+        try:
+            # Give the detector at least 8s regardless of configured idm_panel timeout,
+            # because IDM injects only after the video stream starts flowing.
+            effective = max(timeout_ms, 8000)
+            result = await idm_detect.wait_for_panel(
+                page, timeout_ms=effective, poll_interval_ms=500, log=self.log
+            )
+            if not result:
+                return False
+            self._panel_frame, self._panel_markers = result
+            self.log(f"  IDM panel found in frame: {self._panel_frame.url[:80]}")
+            return True
+        finally:
+            watchdog.cancel()
             try:
-                await page.wait_for_selector(panel_selector, timeout=timeout_ms, state="visible")
-                self.log("  IDM panel found via calibrated selector")
-                return True
-            except Exception:
-                self.log("  Calibrated selector timed out, trying dynamic detection...")
-
-        # Dynamic detection: look for newly appearing elements with IDM characteristics
-        return await self._dynamic_detect_panel(page, timeout_ms)
+                await watchdog
+            except (asyncio.CancelledError, Exception):
+                pass
 
     async def _dynamic_detect_panel(self, page: Page, timeout_ms: int) -> bool:
-        """Dynamically detect IDM panel by polling for characteristic elements."""
-        poll_interval = 500  # ms
+        """Legacy main-frame poller, kept as a last-resort fallback."""
+        poll_interval = 500
         elapsed = 0
-
         while elapsed < timeout_ms:
             found = await page.evaluate("""
                 () => {
-                    // Look for elements that match IDM panel characteristics
                     const allElements = document.querySelectorAll('*');
                     for (const el of allElements) {
-                        const text = (el.textContent || '').toLowerCase();
                         const cls = (el.className || '').toString().toLowerCase();
                         const id = (el.id || '').toLowerCase();
                         const rect = el.getBoundingClientRect();
-                        
-                        // Must be visible
                         if (rect.width === 0 || rect.height === 0) continue;
-                        
-                        // Check for IDM-like characteristics
-                        const hasIdmKeyword = cls.includes('idm') || id.includes('idm') ||
-                                             cls.includes('download') || id.includes('download');
-                        const hasResolution = /\d{3,4}p/i.test(el.textContent || '');
-                        const hasFileSize = /\d+(\.\d+)?\s*(MB|GB|KB)/i.test(el.textContent || '');
-                        
-                        // IDM panel typically has resolution text and/or download button
-                        if (hasIdmKeyword || (hasResolution && hasFileSize)) {
-                            return true;
-                        }
+                        if (cls.includes('idm') || id.includes('idm')) return true;
                     }
                     return false;
                 }
             """)
             if found:
                 return True
-
             await asyncio.sleep(poll_interval / 1000)
             elapsed += poll_interval
-
         return False
 
     async def _select_highest_resolution(self, page: Page) -> Optional[str]:
-        """Find resolution options and click the highest one.
-        
-        Returns the resolution string if successful (e.g., "1080p"), None otherwise.
-        """
-        # Use calibrated selector if available
-        res_selector = self._selectors.get("resolution_items", "")
-
-        # Find all elements containing resolution text
-        resolution_elements = await page.evaluate("""
-            (calibratedSelector) => {
-                const results = [];
-                
-                // Strategy 1: Use calibrated selector
-                let elements = [];
-                if (calibratedSelector) {
-                    try {
-                        elements = Array.from(document.querySelectorAll(calibratedSelector));
-                    } catch(e) {}
-                }
-                
-                // Strategy 2: Find all elements with resolution text
-                if (elements.length === 0) {
-                    const allElements = document.querySelectorAll('*');
-                    for (const el of allElements) {
+        """Find resolution options inside the panel frame and click the highest one."""
+        frame = self._panel_frame or page.main_frame
+        try:
+            resolution_elements = await frame.evaluate(r"""
+                () => {
+                    const results = [];
+                    const els = document.querySelectorAll('*');
+                    for (const el of els) {
                         const text = (el.textContent || '').trim();
                         const rect = el.getBoundingClientRect();
-                        
                         if (rect.width === 0 || rect.height === 0) continue;
-                        if (text.length > 200) continue;  // Skip containers with too much text
-                        
-                        // Match resolution pattern
-                        const resMatch = text.match(/(\d{3,4})p/i);
-                        if (resMatch) {
-                            // Must be a leaf-ish element (not a huge container)
-                            const childCount = el.children.length;
-                            if (childCount <= 5) {
-                                elements.push(el);
-                            }
-                        }
-                    }
-                }
-                
-                // Extract resolution info from each element
-                for (const el of elements) {
-                    const text = (el.textContent || '').trim();
-                    const resMatch = text.match(/(\d{3,4})p/i);
-                    if (resMatch) {
-                        const rect = el.getBoundingClientRect();
+                        if (text.length > 200) continue;
+                        const m = text.match(/(\d{3,4})p/i);
+                        if (!m) continue;
+                        if (el.children.length > 5) continue;
                         results.push({
-                            resolution: parseInt(resMatch[1]),
-                            resolutionText: resMatch[0],
+                            resolution: parseInt(m[1]),
+                            resolutionText: m[0],
                             text: text.substring(0, 100),
-                            // Store position for clicking
-                            x: rect.x + rect.width / 2,
-                            y: rect.y + rect.height / 2,
                             tag: el.tagName.toLowerCase(),
-                            className: el.className || '',
-                            id: el.id || ''
+                            id: el.id || '',
+                            className: (el.className && el.className.toString) ? el.className.toString() : '',
                         });
                     }
+                    return results;
                 }
-                
-                return results;
-            }
-        """, res_selector)
+            """)
+        except Exception:
+            resolution_elements = []
 
         if not resolution_elements:
-            self.log("  No resolution options found")
+            self.log("  No resolution options visible (panel may be single-quality)")
             return None
 
-        # Sort by resolution (highest first)
         resolution_elements.sort(key=lambda x: x["resolution"], reverse=True)
-
         self.log(f"  Found {len(resolution_elements)} resolution options:")
         for item in resolution_elements[:5]:
             self.log(f"    {item['resolutionText']} - {item['text']}")
 
-        # Click the highest resolution
         highest = resolution_elements[0]
         self.log(f"  Clicking highest: {highest['resolutionText']}")
-
+        selector = self._selector_for(highest)
         try:
-            await page.mouse.click(highest["x"], highest["y"])
-            await asyncio.sleep(1)  # Wait for download to initiate
+            await frame.locator(selector).first.click(timeout=3000)
+            await asyncio.sleep(1)
             return highest["resolutionText"]
         except Exception as e:
-            self.log(f"  Error clicking resolution: {e}")
+            self.log(f"  Error clicking resolution via selector ({selector}): {e}")
             return None
 
     async def _click_download_button(self, page: Page) -> bool:
-        """Click IDM download button when no resolution selection is needed."""
-        # Use calibrated selector
+        """Click the 'Download this video' button inside the panel frame."""
+        frame = self._panel_frame or page.main_frame
+
+        # 1. Try the marker we already found
+        if self._panel_markers:
+            button_marker = idm_detect.best_panel_button(self._panel_markers)
+            if button_marker:
+                selector = self._selector_for(button_marker)
+                try:
+                    await frame.locator(selector).first.click(timeout=3000)
+                    return True
+                except Exception as e:
+                    self.log(f"  Click via marker selector failed ({selector}): {e}")
+
+        # 2. Try calibrated download_button selector
         btn_selector = self._selectors.get("download_button", "")
         if btn_selector and self._selectors.get("calibrated", False):
             try:
-                locator = page.locator(btn_selector).first
+                locator = frame.locator(btn_selector).first
                 if await locator.is_visible(timeout=2000):
                     await locator.click()
                     return True
             except Exception:
                 pass
 
-        # Dynamic: find clickable elements with "download" text near video
-        clicked = await page.evaluate("""
-            () => {
-                const candidates = document.querySelectorAll(
-                    'a, button, [role="button"], [onclick]'
-                );
-                for (const el of candidates) {
-                    const text = (el.textContent || '').toLowerCase().trim();
-                    const cls = (el.className || '').toString().toLowerCase();
-                    const id = (el.id || '').toLowerCase();
-                    const rect = el.getBoundingClientRect();
-                    
-                    if (rect.width === 0 || rect.height === 0) continue;
-                    
-                    // Look for download-related clickable elements
-                    const isDownloadish = text.includes('download') || 
-                                         cls.includes('idm') || id.includes('idm') ||
-                                         cls.includes('download') || id.includes('download');
-                    
-                    if (isDownloadish && text.length < 50) {
+        # 3. Generic text-based click inside the frame
+        try:
+            clicked = await frame.evaluate(r"""
+                () => {
+                    const phrases = ['download this video', 'tải video này'];
+                    const els = document.querySelectorAll('*');
+                    for (const el of els) {
+                        const txt = (el.textContent || '').toLowerCase().trim();
+                        if (txt.length === 0 || txt.length > 80) continue;
+                        if (!phrases.some(p => txt.includes(p))) continue;
+                        const rect = el.getBoundingClientRect();
+                        if (rect.width === 0 || rect.height === 0) continue;
                         el.click();
                         return true;
                     }
+                    return false;
                 }
-                return false;
-            }
-        """)
-        return clicked
+            """)
+            if clicked:
+                return True
+        except Exception:
+            pass
+
+        return False
+
+    def _selector_for(self, marker: Dict) -> str:
+        """Build a CSS selector from a marker descriptor (mirrors idm_detect.build_selector)."""
+        return idm_detect.build_selector(marker)
 
     async def is_panel_visible(self, page: Page) -> bool:
         """Check if IDM panel is currently visible on the page."""

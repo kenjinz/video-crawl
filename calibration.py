@@ -1,4 +1,8 @@
-"""Calibration mode - discovers IDM extension's DOM selectors via DOM diff."""
+"""Calibration mode - discovers IDM extension's DOM selectors.
+
+Primary strategy: direct pattern detection across all frames (idm_detect.py).
+Fallback strategy: DOM diff before/after video play.
+"""
 
 import asyncio
 import re
@@ -7,6 +11,7 @@ from typing import Optional, Dict, List
 from playwright.async_api import Page
 
 from config import save_config
+import idm_detect
 
 
 class IDMCalibrator:
@@ -48,6 +53,13 @@ class IDMCalibrator:
         self.log(f"Starting IDM calibration with: {test_video_url}")
         self.log("Step 1: Navigating to test video page...")
 
+        # Arm the scroll-lock BEFORE navigation so it runs in the new document's
+        # very first script execution (catches load-time scrollTo calls).
+        try:
+            await page.add_init_script(idm_detect.SCROLL_LOCK_INIT_JS)
+        except Exception:
+            pass
+
         try:
             await page.goto(test_video_url, wait_until="domcontentloaded",
                           timeout=self.config.get("timeout_page_load", 30000))
@@ -58,27 +70,76 @@ class IDMCalibrator:
         # Wait for page to settle
         await asyncio.sleep(3)
 
-        # Step 2: Take DOM snapshot BEFORE video plays
-        self.log("Step 2: Taking DOM snapshot BEFORE video plays...")
+        # Lock scrolling FIRST - IDM hides its panel on any scroll event,
+        # and Playwright/player JS both like to scroll during the play trigger.
+        await idm_detect.freeze_scroll(page, log=self.log)
+
+        # Continuous watchdog: re-lock every 500 ms so newly spawned iframes
+        # (NLDPlayer creates an inner video iframe after the pre-roll ad) and
+        # any reassignment of scroll APIs by player JS are immediately reverted.
+        watchdog = asyncio.create_task(idm_detect.lock_scroll_continuously(page))
+        try:
+            return await self._calibrate_locked(page)
+        finally:
+            watchdog.cancel()
+            try:
+                await watchdog
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    async def _calibrate_locked(self, page: Page) -> Dict[str, str]:
+        """Calibration body that runs with the scroll-lock watchdog active."""
+        # Step 2: Trigger video playback (IDM needs the player active to inject)
+        self.log("Step 2: Triggering video playback...")
+        await self._trigger_play_for_calibration(page)
+
+        # Step 3: Poll all frames (main + iframes + chrome-extension iframe) for IDM panel
+        detect_timeout = max(self.config.get("timeout_idm_panel", 8000), 20000)
+        self.log(f"Step 3: Scanning all frames for IDM panel (up to {detect_timeout}ms)...")
+        direct = await idm_detect.wait_for_panel(
+            page, timeout_ms=detect_timeout, poll_interval_ms=750, log=self.log
+        )
+
+        if direct:
+            frame, markers = direct
+            selectors = self._selectors_from_markers(frame, markers)
+            if selectors:
+                self.log("Calibration SUCCESSFUL via direct frame scan!")
+                self.log(f"  Frame URL: {frame.url}")
+                self.log(f"  Panel container: {selectors.get('panel_container', 'NOT FOUND')}")
+                self.log(f"  Resolution items: {selectors.get('resolution_items', '(none)')}")
+                self.log(f"  Download button: {selectors.get('download_button', 'NOT FOUND')}")
+                self.config["idm_selectors"] = {
+                    **selectors,
+                    "calibrated": True,
+                    "frame_url_pattern": (
+                        idm_detect.IDM_EXTENSION_ID
+                        if idm_detect.IDM_EXTENSION_ID in (frame.url or "")
+                        else ""
+                    ),
+                }
+                save_config(self.config)
+                self.log("Selectors saved to config.json")
+                return selectors
+
+        self.log("Direct frame scan did not find IDM panel. Falling back to DOM diff...")
+
+        # Fallback: DOM diff approach (legacy behaviour)
+        self.log("Step 4: Taking DOM snapshot BEFORE replay...")
         dom_before = await self._take_dom_snapshot(page)
         self.log(f"  Captured {len(dom_before)} elements")
 
-        # Step 3: Trigger video playback
-        self.log("Step 3: Triggering video playback...")
         await self._trigger_play_for_calibration(page)
+        await asyncio.sleep(max(self.config.get("timeout_idm_panel", 8000), 8000) / 1000)
 
-        # Step 4: Wait for IDM to inject its panel
-        self.log("Step 4: Waiting for IDM panel injection...")
-        timeout_ms = self.config.get("timeout_idm_panel", 8000)
-        await asyncio.sleep(timeout_ms / 1000)
-
-        # Step 5: Take DOM snapshot AFTER
-        self.log("Step 5: Taking DOM snapshot AFTER video plays...")
+        self.log("Step 5: Taking DOM snapshot AFTER replay...")
         dom_after = await self._take_dom_snapshot(page)
         self.log(f"  Captured {len(dom_after)} elements")
 
-        # Step 6: Diff to find new elements
-        self.log("Step 6: Computing DOM diff...")
+        # Defensive: ensure scroll-lock is still in place after replay
+        # (idempotent thanks to __idmScrollLocked guard).
+        await idm_detect.freeze_scroll(page, log=self.log)
+
         new_elements = self._compute_diff(dom_before, dom_after)
         self.log(f"  Found {len(new_elements)} NEW elements after video play")
 
@@ -105,7 +166,7 @@ class IDMCalibrator:
         selectors = self._identify_idm_components(new_elements)
 
         if selectors:
-            self.log("Calibration SUCCESSFUL!")
+            self.log("Calibration SUCCESSFUL via DOM diff!")
             self.log(f"  Panel container: {selectors.get('panel_container', 'NOT FOUND')}")
             self.log(f"  Resolution items: {selectors.get('resolution_items', 'NOT FOUND')}")
             self.log(f"  Download button: {selectors.get('download_button', 'NOT FOUND')}")
@@ -114,12 +175,17 @@ class IDMCalibrator:
             self.config["idm_selectors"] = {
                 **selectors,
                 "calibrated": True,
+                "frame_url_pattern": "",
             }
             save_config(self.config)
             self.log("Selectors saved to config.json")
         else:
-            self.log("Calibration PARTIAL - could not auto-identify all IDM components")
-            self.log("Dumping new elements for manual review...")
+            self.log("Calibration FAILED - could not detect IDM panel.")
+            self.log("Possible causes:")
+            self.log("  - IDM extension not loaded in Playwright Chrome (check chrome://extensions)")
+            self.log("  - IDM 'Show download panel on web players' option is disabled")
+            self.log("  - Video stream did not start within the timeout")
+            self.log("  - This site uses a player IDM does not recognise")
             self._log_new_elements(new_elements)
             await self._dump_page_for_inspection(page)
 
@@ -238,6 +304,38 @@ class IDMCalibrator:
         except Exception:
             return []
 
+    def _selectors_from_markers(self, frame, markers: List[Dict]) -> Dict[str, str]:
+        """Build IDM selectors from direct-detection markers."""
+        if not markers:
+            return {}
+
+        button = idm_detect.best_panel_button(markers)
+        if not button:
+            return {}
+
+        # Panel container: prefer largest attr-marked element; fall back to button itself
+        attr_markers = [m for m in markers if m.get("kind") == "attr"]
+        container = max(
+            attr_markers,
+            key=lambda m: m.get("width", 0) * m.get("height", 0),
+            default=button,
+        )
+
+        # Resolution items: any marker whose text contains \d{3,4}p
+        res_markers = [
+            m for m in markers
+            if re.search(r"\d{3,4}p", m.get("text") or "", re.IGNORECASE)
+        ]
+
+        selectors = {
+            "panel_container": idm_detect.build_selector(container),
+            "download_button": idm_detect.build_selector(button),
+            "resolution_items": (
+                idm_detect.build_selector(res_markers[0]) if res_markers else ""
+            ),
+        }
+        return selectors
+
     def _identify_idm_components(self, elements: List[Dict]) -> Dict[str, str]:
         """Use heuristics to identify IDM panel, resolution list, and download button."""
         selectors = {}
@@ -317,7 +415,9 @@ class IDMCalibrator:
         return tag
 
     async def _trigger_play_for_calibration(self, page: Page) -> None:
-        """Simple play trigger for calibration purposes."""
+        """Simple play trigger for calibration purposes. Scroll-free: never uses
+        Playwright's locator.click() (which auto-scrolls the target into view).
+        """
         try:
             await page.evaluate("""
                 () => {
@@ -331,11 +431,14 @@ class IDMCalibrator:
         except Exception:
             pass
 
-        # Also try clicking video element
+        # JS-dispatched click on the video element (no auto-scroll).
         try:
-            video = page.locator("video").first
-            if await video.is_visible(timeout=2000):
-                await video.click()
+            await page.evaluate("""
+                () => {
+                    const v = document.querySelector('video');
+                    if (v) { try { v.click(); } catch (e) {} }
+                }
+            """)
         except Exception:
             pass
 

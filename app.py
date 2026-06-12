@@ -1,4 +1,4 @@
-"""IDM Video Auto-Downloader - Tkinter GUI Application."""
+"""Video Auto-Downloader - Tkinter GUI Application."""
 
 import asyncio
 import threading
@@ -8,12 +8,11 @@ from tkinter import ttk, filedialog, messagebox, scrolledtext
 from typing import Optional
 
 from config import (
-    load_config, save_config, auto_detect_idm_extension_path,
+    load_config, save_config,
     auto_detect_adguard_extension_path, ensure_download_dir
 )
 from browser import BrowserManager
 from orchestrator import DownloadOrchestrator
-from calibration import IDMCalibrator
 
 
 class App:
@@ -22,7 +21,7 @@ class App:
     def __init__(self):
         self.config = load_config()
         self.root = tk.Tk()
-        self.root.title("IDM Video Auto-Downloader")
+        self.root.title("Video Auto-Downloader")
         self.root.geometry("900x700")
         self.root.minsize(700, 500)
 
@@ -112,10 +111,6 @@ class App:
 
         ttk.Separator(ctrl_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=10)
 
-        self._calibrate_btn = ttk.Button(ctrl_frame, text="🔧 Calibrate IDM",
-                                         command=self._run_calibration)
-        self._calibrate_btn.pack(side=tk.LEFT, padx=(0, 5))
-
         self._settings_btn = ttk.Button(ctrl_frame, text="⚙ Settings",
                                         command=self._open_settings)
         self._settings_btn.pack(side=tk.LEFT, padx=(0, 5))
@@ -146,43 +141,13 @@ class App:
         clear_btn.pack(anchor=tk.E, pady=(5, 0))
 
     def _check_first_run(self):
-        """Show first-run setup instructions if needed."""
-        idm_selectors = self.config.get("idm_selectors", {})
-        if not idm_selectors.get("calibrated", False):
-            # Auto-detect extension paths
-            if not self.config.get("idm_extension_path"):
-                detected = auto_detect_idm_extension_path()
-                if detected:
-                    self.config["idm_extension_path"] = detected
-                    save_config(self.config)
-                    self._log_message(f"Auto-detected IDM extension: {detected}")
-
-            if not self.config.get("adguard_extension_path"):
-                detected = auto_detect_adguard_extension_path()
-                if detected:
-                    self.config["adguard_extension_path"] = detected
-                    save_config(self.config)
-                    self._log_message(f"Auto-detected AdGuard AdBlocker: {detected}")
-
-            # Show setup message
-            self._show_first_run_dialog()
-
-    def _show_first_run_dialog(self):
-        """Show first-run setup instructions."""
-        msg = (
-            "FIRST-TIME SETUP REQUIRED\n\n"
-            "Before using this tool, please configure IDM for silent downloads:\n\n"
-            "1. Open Internet Download Manager\n"
-            "2. Go to: Options → Downloads tab\n"
-            "3. UNCHECK 'Show start download dialog'\n"
-            "4. UNCHECK 'Show download complete dialog'\n"
-            "5. In 'Customize Download Progress dialog' → select 'Don't show' or 'Show minimized'\n"
-            "6. Go to: Options → Save To tab\n"
-            "7. Set the Videos category path to your desired download folder\n\n"
-            "Then click 'Calibrate IDM' button to discover IDM's panel selectors.\n\n"
-            "Click OK to continue."
-        )
-        messagebox.showinfo("Setup Required", msg)
+        """Auto-detect AdGuard extension path on first run."""
+        if not self.config.get("adguard_extension_path"):
+            detected = auto_detect_adguard_extension_path()
+            if detected:
+                self.config["adguard_extension_path"] = detected
+                save_config(self.config)
+                self._log_message(f"Auto-detected AdGuard AdBlocker: {detected}")
 
     def _browse_path(self):
         """Open directory picker for download location."""
@@ -263,7 +228,6 @@ class App:
         self._running = True
         self._start_btn.config(state=tk.DISABLED)
         self._stop_btn.config(state=tk.NORMAL)
-        self._calibrate_btn.config(state=tk.DISABLED)
         self._status_var.set("Starting...")
 
         # Run in background thread
@@ -332,65 +296,6 @@ class App:
         self._running = False
         self._start_btn.config(state=tk.NORMAL)
         self._stop_btn.config(state=tk.DISABLED)
-        self._calibrate_btn.config(state=tk.NORMAL)
-        self._status_var.set("Ready")
-
-    def _run_calibration(self):
-        """Run IDM calibration in background thread."""
-        self._calibrate_btn.config(state=tk.DISABLED)
-        self._start_btn.config(state=tk.DISABLED)
-        self._status_var.set("Calibrating...")
-
-        # Ask for test video URL
-        test_url = self._url_var.get().strip()
-        if not test_url:
-            test_url = "https://www.w3schools.com/html/html5_video.asp"
-            self._log_message(f"No URL provided, using default test page: {test_url}")
-
-        thread = threading.Thread(
-            target=self._run_calibration_thread, args=(test_url,), daemon=True
-        )
-        thread.start()
-
-    def _run_calibration_thread(self, test_url: str):
-        """Background thread for calibration."""
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
-        try:
-            loop.run_until_complete(self._async_calibrate(test_url))
-        except Exception as e:
-            self._log_message(f"Calibration ERROR: {e}")
-        finally:
-            loop.close()
-            self.root.after(0, self._on_calibration_finished)
-
-    async def _async_calibrate(self, test_url: str):
-        """Async calibration flow."""
-        self._log_message("Launching browser for calibration...")
-        browser = BrowserManager(self.config, self._log_message)
-
-        try:
-            context = await browser.launch()
-            page = await browser.new_page()
-
-            calibrator = IDMCalibrator(self.config, self._log_message)
-            selectors = await calibrator.calibrate(page, test_url)
-
-            if selectors:
-                self._log_message("Calibration complete! Selectors saved.")
-                # Reload config
-                self.config = load_config()
-            else:
-                self._log_message("Calibration could not auto-detect IDM selectors.")
-                self._log_message("Check idm_dom_dump.html for manual inspection.")
-        finally:
-            await browser.close()
-
-    def _on_calibration_finished(self):
-        """Called when calibration thread completes."""
-        self._calibrate_btn.config(state=tk.NORMAL)
-        self._start_btn.config(state=tk.NORMAL)
         self._status_var.set("Ready")
 
     def _open_settings(self):
@@ -427,25 +332,14 @@ class SettingsDialog:
         frame = ttk.Frame(self.window, padding=15)
         frame.pack(fill=tk.BOTH, expand=True)
 
-        # IDM Path
-        ttk.Label(frame, text="IDM Executable Path:").pack(anchor=tk.W)
-        self._idm_path_var = tk.StringVar(value=self.config.get("idm_path", ""))
-        idm_frame = ttk.Frame(frame)
-        idm_frame.pack(fill=tk.X, pady=(0, 10))
-        ttk.Entry(idm_frame, textvariable=self._idm_path_var, width=60).pack(
+        # Download directory
+        ttk.Label(frame, text="Download Directory:").pack(anchor=tk.W)
+        self._dl_dir_var = tk.StringVar(value=self.config.get("download_dir", ""))
+        dl_frame = ttk.Frame(frame)
+        dl_frame.pack(fill=tk.X, pady=(0, 10))
+        ttk.Entry(dl_frame, textvariable=self._dl_dir_var, width=60).pack(
             side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(idm_frame, text="Browse", command=self._browse_idm).pack(side=tk.LEFT)
-
-        # IDM Extension Path
-        ttk.Label(frame, text="IDM Chrome Extension Path:").pack(anchor=tk.W)
-        self._ext_path_var = tk.StringVar(value=self.config.get("idm_extension_path", ""))
-        ext_frame = ttk.Frame(frame)
-        ext_frame.pack(fill=tk.X, pady=(0, 10))
-        ttk.Entry(ext_frame, textvariable=self._ext_path_var, width=60).pack(
-            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(ext_frame, text="Browse", command=self._browse_ext).pack(side=tk.LEFT)
-        ttk.Button(ext_frame, text="Auto-Detect", command=self._auto_detect_ext).pack(
-            side=tk.LEFT, padx=(5, 0))
+        ttk.Button(dl_frame, text="Browse", command=self._browse_dl_dir).pack(side=tk.LEFT)
 
         # AdGuard Extension Path
         ttk.Label(frame, text="AdGuard AdBlocker Extension Path (optional):").pack(anchor=tk.W)
@@ -468,6 +362,18 @@ class SettingsDialog:
             side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         ttk.Button(chrome_frame, text="Browse", command=self._browse_chrome).pack(side=tk.LEFT)
 
+        # yt-dlp format
+        ttk.Separator(frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
+        ttk.Label(
+            frame,
+            text="yt-dlp format string (default: bv*+ba/b — best video+audio, requires ffmpeg):",
+        ).pack(anchor=tk.W)
+        self._ytdlp_format_var = tk.StringVar(
+            value=self.config.get("yt_dlp_format", "bv*+ba/b")
+        )
+        ttk.Entry(frame, textvariable=self._ytdlp_format_var, width=40).pack(
+            anchor=tk.W, pady=(0, 10))
+
         # Timeouts
         ttk.Separator(frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
         ttk.Label(frame, text="Timeouts (milliseconds):").pack(anchor=tk.W)
@@ -479,13 +385,9 @@ class SettingsDialog:
         self._timeout_page = tk.StringVar(value=str(self.config.get("timeout_page_load", 30000)))
         ttk.Entry(timeout_frame, textvariable=self._timeout_page, width=8).grid(row=0, column=1, padx=(0, 15))
 
-        ttk.Label(timeout_frame, text="IDM Panel:").grid(row=0, column=2, padx=(0, 5))
-        self._timeout_idm = tk.StringVar(value=str(self.config.get("timeout_idm_panel", 8000)))
-        ttk.Entry(timeout_frame, textvariable=self._timeout_idm, width=8).grid(row=0, column=3, padx=(0, 15))
-
-        ttk.Label(timeout_frame, text="Between Videos:").grid(row=0, column=4, padx=(0, 5))
+        ttk.Label(timeout_frame, text="Between Videos:").grid(row=0, column=2, padx=(0, 5))
         self._timeout_between = tk.StringVar(value=str(self.config.get("timeout_between_videos", 3000)))
-        ttk.Entry(timeout_frame, textvariable=self._timeout_between, width=8).grid(row=0, column=5)
+        ttk.Entry(timeout_frame, textvariable=self._timeout_between, width=8).grid(row=0, column=3)
 
         # Buttons
         btn_frame = ttk.Frame(frame)
@@ -493,19 +395,10 @@ class SettingsDialog:
         ttk.Button(btn_frame, text="Save", command=self._save).pack(side=tk.RIGHT, padx=(5, 0))
         ttk.Button(btn_frame, text="Cancel", command=self.window.destroy).pack(side=tk.RIGHT)
 
-    def _browse_idm(self):
-        path = filedialog.askopenfilename(
-            title="Select IDMan.exe",
-            filetypes=[("Executable", "*.exe")],
-            initialdir="C:\\Program Files (x86)\\Internet Download Manager"
-        )
+    def _browse_dl_dir(self):
+        path = filedialog.askdirectory(title="Select Download Directory")
         if path:
-            self._idm_path_var.set(path)
-
-    def _browse_ext(self):
-        path = filedialog.askdirectory(title="Select IDM Extension Directory")
-        if path:
-            self._ext_path_var.set(path)
+            self._dl_dir_var.set(path)
 
     def _browse_adguard(self):
         path = filedialog.askdirectory(title="Select AdGuard AdBlocker Extension Directory")
@@ -517,14 +410,6 @@ class SettingsDialog:
         if path:
             self._chrome_dir_var.set(path)
 
-    def _auto_detect_ext(self):
-        detected = auto_detect_idm_extension_path()
-        if detected:
-            self._ext_path_var.set(detected)
-            messagebox.showinfo("Found", f"IDM extension detected:\n{detected}")
-        else:
-            messagebox.showwarning("Not Found", "Could not auto-detect IDM extension path.")
-
     def _auto_detect_adguard(self):
         detected = auto_detect_adguard_extension_path()
         if detected:
@@ -534,14 +419,13 @@ class SettingsDialog:
             messagebox.showwarning("Not Found", "Could not auto-detect AdGuard AdBlocker path.")
 
     def _save(self):
-        self.config["idm_path"] = self._idm_path_var.get()
-        self.config["idm_extension_path"] = self._ext_path_var.get()
+        self.config["download_dir"] = self._dl_dir_var.get()
         self.config["adguard_extension_path"] = self._adguard_path_var.get()
         self.config["chrome_user_data_dir"] = self._chrome_dir_var.get()
+        self.config["yt_dlp_format"] = self._ytdlp_format_var.get().strip() or "bv*+ba/b"
 
         try:
             self.config["timeout_page_load"] = int(self._timeout_page.get())
-            self.config["timeout_idm_panel"] = int(self._timeout_idm.get())
             self.config["timeout_between_videos"] = int(self._timeout_between.get())
         except ValueError:
             messagebox.showerror("Invalid", "Timeout values must be integers.")

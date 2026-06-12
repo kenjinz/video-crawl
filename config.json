@@ -1,30 +1,29 @@
 {
-    "idm_path": "C:\\Program Files (x86)\\Internet Download Manager\\IDMan.exe",
-    "download_dir": "C:\\Downloads\\Videos",
+    "download_dir": "C:/Downloads/Videos",
     "chrome_user_data_dir": "",
-    "idm_extension_path": "",
-    "adguard_extension_path": "",
+    "adguard_extension_path": "C:\\Users\\user\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Extensions\\bgnkhhnnamicmpeenaelnjfhikgbkllg\\5.4.3.54_0",
+    "yt_dlp_format": "bv*+ba/b",
+    "yt_dlp_merge_format": "mp4",
     "timeout_page_load": 30000,
     "timeout_video_play": 5000,
-    "timeout_idm_panel": 8000,
     "timeout_between_videos": 3000,
     "pagination": {
-        "enabled": false,
+        "enabled": true,
         "start_page": 1,
-        "end_page": 1,
+        "end_page": 2,
         "page_number_selector": ".pagination a, .page-link, .pager a, a[href*='page'], [class*='pagination'] a",
         "delay_between_pages": 3000
-    },
-    "idm_selectors": {
-        "panel_container": "",
-        "resolution_items": "",
-        "download_button": "",
-        "calibrated": false
     },
     "site_profiles": {
         "default": {
             "video_link_selector": "a[href*='video'], a[href*='watch'], a[href*='play'], a[href*='/v/']",
-            "video_link_patterns": ["/watch", "/video", "/embed", "/play", "/v/"],
+            "video_link_patterns": [
+                "/watch",
+                "/video/",
+                "/embed",
+                "/play",
+                "/v/"
+            ],
             "thumbnail_selector": "a:has(img)",
             "play_button_selectors": [
                 "video",
@@ -36,30 +35,24 @@
                 "button[title*='Play' i]",
                 ".plyr__control--overlaid"
             ],
-            "exclude_patterns": ["*ad*", "*sponsor*", "*promo*", "*banner*", "javascript:"]
+            "exclude_patterns": [
+                "*ad*",
+                "*sponsor*",
+                "*promo*",
+                "*banner*",
+                "javascript:"
+            ]
         },
-        "youtube.com": {
-            "video_link_selector": "a#video-title, ytd-thumbnail a, a.yt-simple-endpoint[href*='/watch']",
-            "video_link_patterns": ["/watch?v="],
-            "thumbnail_selector": "ytd-thumbnail a",
-            "play_button_selectors": [
-                ".ytp-play-button",
-                ".ytp-large-play-button",
-                "video"
+        "/video-category/": {
+            "video_link_selector": ".video-thumbnail a",
+            "video_link_patterns": [
+                "/video/"
             ],
-            "exclude_patterns": ["/shorts/", "*ad*", "#shorts"]
-        },
-        "streamtape.com": {
-            "video_link_selector": "a[href*='/v/'], a[href*='/e/']",
-            "video_link_patterns": ["/v/", "/e/"],
-            "thumbnail_selector": "a:has(img)",
-            "play_button_selectors": [
-                ".play-button",
-                "#videolink",
-                "video",
-                ".plyr__control--overlaid"
-            ],
-            "exclude_patterns": ["*ad*", "*popup*"]
+            "play_button_selectors": [],
+            "exclude_patterns": [],
+            "thumbnail_selector": "",
+            "direct_link_selector": "a.dl-btn, a[href$='.mp4']",
+            "pagination_url_template": "{base}page/{n}/"
         }
     }
 }

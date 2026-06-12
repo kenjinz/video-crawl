@@ -7,7 +7,7 @@ from playwright.async_api import async_playwright, BrowserContext, Playwright
 
 
 class BrowserManager:
-    """Manages Playwright browser with IDM and AdGuard extensions loaded."""
+    """Manages the Playwright browser with AdGuard AdBlocker loaded."""
 
     def __init__(self, config: dict, log_callback=None):
         self.config = config
@@ -17,7 +17,7 @@ class BrowserManager:
         self._user_data_dir: Optional[str] = None
 
     async def launch(self) -> BrowserContext:
-        """Launch Chrome with IDM extension loaded in persistent context."""
+        """Launch Chrome with AdGuard extension loaded in persistent context."""
         self._playwright = await async_playwright().start()
 
         # Determine user data directory
@@ -39,7 +39,9 @@ class BrowserManager:
             headless=False,  # Extensions require headed mode
             args=args,
             accept_downloads=True,
-            viewport={"width": 1280, "height": 800},
+            # No fixed viewport — let --start-maximized control the window size.
+            # A fixed viewport overrides the Chrome arg and keeps the page small.
+            viewport=None,
             ignore_default_args=["--disable-extensions"],
         )
 
@@ -56,14 +58,6 @@ class BrowserManager:
 
         # Collect extension paths
         extension_paths = []
-
-        idm_ext_path = self.config.get("idm_extension_path", "")
-        if idm_ext_path and os.path.isdir(idm_ext_path):
-            extension_paths.append(idm_ext_path)
-            self.log(f"Loading IDM extension from: {idm_ext_path}")
-        else:
-            self.log("WARNING: IDM extension path not set or not found. "
-                     "IDM panel will not be available.")
 
         adguard_ext_path = self.config.get("adguard_extension_path", "")
         if adguard_ext_path and os.path.isdir(adguard_ext_path):

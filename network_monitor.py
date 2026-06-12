@@ -1,17 +1,15 @@
-"""Network monitor - intercepts video stream URLs as fallback for IDM CLI."""
+"""Network monitor - intercepts video stream URLs as fallback for yt-dlp."""
 
-import os
 import re
-import subprocess
 from typing import List, Dict, Optional
-from playwright.async_api import Page, Response
+from playwright.async_api import Page, Response, BrowserContext
 
 
 class NetworkMonitor:
     """Monitors network requests to capture video stream URLs.
-    
-    This serves as a fallback when IDM's browser panel doesn't appear.
-    Captured URLs are passed to IDM's command-line interface.
+
+    Used as a fallback when yt-dlp has no native extractor for a site.
+    Captured URLs (with request headers) are passed to YtDlpDownloader.
     """
 
     def __init__(self, config: dict, log_callback=None):
@@ -60,10 +58,12 @@ class NetworkMonitor:
             if is_video and response.status == 200:
                 # Extract content-length for size estimation
                 content_length = 0
+                req_headers: Dict = {}
                 try:
-                    headers = await response.all_headers()
-                    cl = headers.get("content-length", "0")
+                    resp_headers = await response.all_headers()
+                    cl = resp_headers.get("content-length", "0")
                     content_length = int(cl) if cl else 0
+                    req_headers = await response.request.all_headers()
                 except Exception:
                     pass
 
@@ -76,13 +76,16 @@ class NetworkMonitor:
                     "content_length": content_length,
                     "resolution": resolution,
                     "size_mb": round(content_length / (1024 * 1024), 2) if content_length else 0,
+                    "request_headers": req_headers,
                 }
 
                 # Avoid duplicates
                 if not any(v["url"] == url for v in self._captured_videos):
                     self._captured_videos.append(video_info)
-                    self.log(f"  Captured video URL: {url[:80]}... "
-                            f"({video_info['size_mb']}MB, {resolution or 'unknown res'})")
+                    self.log(
+                        f"  Captured video URL: {url[:80]}... "
+                        f"({video_info['size_mb']}MB, {resolution or 'unknown res'})"
+                    )
 
         except Exception:
             pass
@@ -137,46 +140,21 @@ class NetworkMonitor:
         """Get all captured video URLs."""
         return self._captured_videos.copy()
 
-    def download_with_idm_cli(self, video_info: Dict, filename: str = "") -> bool:
-        """Use IDM command line to download a captured video URL.
-        
-        This is the fallback method when IDM's browser panel doesn't work.
-        Note: IDM CLI doesn't support custom headers/cookies, so this only works
-        for simple direct URLs.
-        
-        Returns True if IDM was invoked successfully.
+    async def export_cookies(
+        self, context: BrowserContext, page_url: str
+    ) -> List[dict]:
+        """Export cookies for the domain of page_url from the Playwright context.
+
+        Returns a list of Playwright cookie dicts suitable for passing to
+        YtDlpDownloader.download().  Returns an empty list on any error.
         """
-        idm_path = self.config.get("idm_path", "")
-        download_dir = self.config.get("download_dir", "")
-        url = video_info.get("url", "")
-
-        if not url:
-            self.log("  ERROR: No URL to download")
-            return False
-
-        if not os.path.exists(idm_path):
-            self.log(f"  ERROR: IDM not found at: {idm_path}")
-            return False
-
-        # Build IDM command
-        cmd = [idm_path, "/n", "/d", url]
-
-        if download_dir:
-            os.makedirs(download_dir, exist_ok=True)
-            cmd.extend(["/p", download_dir])
-
-        if filename:
-            cmd.extend(["/f", filename])
-
-        self.log(f"  Invoking IDM CLI: {' '.join(cmd[:4])}...")
-
         try:
-            subprocess.Popen(cmd, shell=False)
-            self.log("  IDM CLI invoked successfully")
-            return True
-        except Exception as e:
-            self.log(f"  ERROR invoking IDM CLI: {e}")
-            return False
+            from urllib.parse import urlparse
+            parsed = urlparse(page_url)
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+            return await context.cookies(urls=[origin])
+        except Exception:
+            return []
 
     def clear(self) -> None:
         """Clear captured video URLs."""

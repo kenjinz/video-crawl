@@ -98,51 +98,48 @@ class VideoPlayer:
         return False
 
     async def _try_click_selector(self, page: Page, selector: str) -> bool:
-        """Try to click an element matching the selector."""
+        """Click an element matching the selector WITHOUT scrolling it into view.
+
+        Playwright's locator.click() calls scrollIntoViewIfNeeded first, which
+        makes IDM hide its 'Download this video' panel. Dispatch via JS instead.
+        """
         try:
-            locator = page.locator(selector).first
-            if await locator.is_visible(timeout=2000):
-                await locator.click(timeout=3000)
+            clicked = await page.evaluate(
+                """(sel) => {
+                    const el = document.querySelector(sel);
+                    if (!el) return false;
+                    const rect = el.getBoundingClientRect();
+                    if (rect.width === 0 || rect.height === 0) return false;
+                    el.click();
+                    return true;
+                }""",
+                selector,
+            )
+            return bool(clicked)
+        except Exception:
+            return False
+
+    async def _try_click_video_center(self, page: Page) -> bool:
+        """Click the center of the video element via JS (does not scroll)."""
+        try:
+            clicked = await page.evaluate(
+                """() => {
+                    const v = document.querySelector('video');
+                    if (!v) return false;
+                    const r = v.getBoundingClientRect();
+                    if (r.width === 0 || r.height === 0) return false;
+                    const el = document.elementFromPoint(
+                        r.left + r.width / 2, r.top + r.height / 2
+                    ) || v;
+                    el.click();
+                    return true;
+                }"""
+            )
+            if clicked:
+                await asyncio.sleep(1)
                 return True
         except Exception:
             pass
-        return False
-
-    async def _try_click_video_center(self, page: Page) -> bool:
-        """Click the center of the video element or its container."""
-        try:
-            # Try clicking the video element itself
-            video = page.locator("video").first
-            if await video.is_visible(timeout=2000):
-                box = await video.bounding_box()
-                if box:
-                    center_x = box["x"] + box["width"] / 2
-                    center_y = box["y"] + box["height"] / 2
-                    await page.mouse.click(center_x, center_y)
-                    await asyncio.sleep(1)
-                    return True
-        except Exception:
-            pass
-
-        # Try common video container selectors
-        containers = [
-            ".video-container", ".player-container", ".video-wrapper",
-            "#player", ".video-player", "[class*='player']",
-        ]
-        for container_sel in containers:
-            try:
-                container = page.locator(container_sel).first
-                if await container.is_visible(timeout=1000):
-                    box = await container.bounding_box()
-                    if box:
-                        center_x = box["x"] + box["width"] / 2
-                        center_y = box["y"] + box["height"] / 2
-                        await page.mouse.click(center_x, center_y)
-                        await asyncio.sleep(1)
-                        return True
-            except Exception:
-                continue
-
         return False
 
     async def _try_click_overlay_button(self, page: Page) -> bool:

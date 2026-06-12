@@ -1,13 +1,13 @@
 """Orchestrator - coordinates the full download flow for all videos on a page."""
 
 import asyncio
-from typing import List, Optional, Callable
+from typing import List, Optional
 from playwright.async_api import Page
 
 from browser import BrowserManager
 from discoverer import VideoDiscoverer
+from downloader import YtDlpDownloader
 from player import VideoPlayer
-from idm_interactor import IDMInteractor
 from network_monitor import NetworkMonitor
 from paginator import Paginator
 from config import get_site_profile
@@ -63,19 +63,12 @@ class DownloadOrchestrator:
         # Step 1: Navigate to the page with video list
         self.log(f"Navigating to: {page_url}")
         main_page = await self.browser.new_page()
-        try:
-            await main_page.goto(
-                page_url,
-                wait_until="domcontentloaded",
-                timeout=self.config.get("timeout_page_load", 30000)
-            )
-        except Exception as e:
-            self.log(f"ERROR: Failed to load page: {e}")
+        if not await self._goto_with_retry(main_page, page_url):
             await main_page.close()
             return results
 
-        # Wait for page to fully render
-        await asyncio.sleep(3)
+        # Scroll to bottom so lazy-loaded cards and pagination render fully
+        await self._scroll_to_bottom(main_page)
 
         # Determine pagination range
         paginator = Paginator(self.config, self.log)
@@ -119,8 +112,8 @@ class DownloadOrchestrator:
                     if not nav_success:
                         self.log(f"Could not navigate to page {next_page}. Stopping pagination.")
                         break
-                    # Wait for new page content to load
-                    await asyncio.sleep(2)
+                    # Scroll to bottom so pagination bar and all cards are visible
+                    await self._scroll_to_bottom(main_page)
         else:
             # No pagination — single page mode (original behavior)
             page_results = await self._process_current_page(main_page, page_url)
@@ -199,118 +192,190 @@ class DownloadOrchestrator:
         return page_results
 
     async def _process_single_video(self, video_url: str) -> bool:
-        """Process a single video: open tab → play → IDM download → close tab.
-        
-        Returns True if download was triggered successfully.
+        """Process a single video URL.
+
+        Primary path: yt-dlp is tried directly on the page URL.  No browser
+        tab is opened when yt-dlp has a native extractor for the site
+        (YouTube, Vimeo, etc.).
+
+        Fallback path (used for sites like example-site.com):
+          1. Open a browser tab and load the detail page.
+          2. Look for a direct <a href=...mp4> download link on the page.
+          3. If not found, trigger video playback and capture the stream URL
+             from network traffic.
+          4. Hand the resolved direct URL to yt-dlp (with headers/cookies
+             captured from the browser session).
         """
+        downloader = YtDlpDownloader(self.config, self.log)
+
+        # ---- Primary path ----
+        if downloader.is_likely_supported(video_url):
+            self.log("  yt-dlp: native extractor available — downloading directly...")
+            return await downloader.download(video_url)
+
+        # ---- Browser fallback ----
+        self.log(f"  No native extractor — opening browser tab: {video_url}")
         video_page = None
         try:
-            # Open video in new tab
             video_page = await self.browser.new_page()
-
-            # Start network monitoring as fallback
             network = NetworkMonitor(self.config, self.log)
             network.start_monitoring(video_page)
 
-            # Navigate to video page
             try:
                 await video_page.goto(
                     video_url,
                     wait_until="domcontentloaded",
-                    timeout=self.config.get("timeout_page_load", 30000)
+                    timeout=self.config.get("timeout_page_load", 60000),
                 )
             except Exception as e:
-                self.log(f"  ERROR loading video page: {e}")
-                network.stop_monitoring(video_page)
-                return False
+                if "timeout" in str(e).lower():
+                    self.log(f"  Page load timed out, retrying once: {video_url}")
+                    try:
+                        await video_page.goto(
+                            video_url,
+                            wait_until="domcontentloaded",
+                            timeout=self.config.get("timeout_page_load", 60000),
+                        )
+                    except Exception as e2:
+                        self.log(f"  ERROR loading video page after retry: {e2}")
+                        network.stop_monitoring(video_page)
+                        return False
+                else:
+                    self.log(f"  ERROR loading video page: {e}")
+                    network.stop_monitoring(video_page)
+                    return False
 
-            # Wait for page to settle
             await asyncio.sleep(2)
 
-            # Trigger video playback
+            # Strategy 1: find a direct video link on the page
+            direct_url = await self._extract_direct_video_link(video_page, video_url)
+            if direct_url:
+                network.stop_monitoring(video_page)
+                self.log(f"  Direct link found: {direct_url[:80]}")
+                cookies = await network.export_cookies(self.browser.context, video_url)
+                return await downloader.download(direct_url, cookies=cookies)
+
+            # Strategy 2: trigger playback and capture stream URL
+            self.log("  No direct link — triggering playback to capture stream URL...")
             player = VideoPlayer(self.config, self.log)
-            self.log("  Waiting for video element...")
             await player.wait_for_video_ready(
                 video_page,
-                timeout_ms=self.config.get("timeout_video_play", 5000)
+                timeout_ms=self.config.get("timeout_video_play", 5000),
             )
+            await player.trigger_play(video_page, video_url)
+            await asyncio.sleep(3)
 
-            self.log("  Triggering video playback...")
-            play_success = await player.trigger_play(video_page, video_url)
-
-            if not play_success:
-                self.log("  WARNING: Could not confirm video is playing")
-                # Continue anyway - IDM might still detect it
-
-            # Wait a moment for IDM to detect the video stream
-            await asyncio.sleep(2)
-
-            # Try IDM panel interaction (primary method)
-            interactor = IDMInteractor(self.config, self.log)
-            self.log("  Looking for IDM download panel...")
-            idm_success = await interactor.find_and_download(video_page)
-
-            if idm_success:
-                network.stop_monitoring(video_page)
-                # Wait for download to initiate before closing
-                await asyncio.sleep(2)
-                return True
-
-            # Fallback: Use captured network URLs with IDM CLI
-            self.log("  IDM panel method failed, trying network capture fallback...")
             network.stop_monitoring(video_page)
-
             best_video = network.get_best_video_url()
             if best_video:
-                self.log(f"  Using network capture fallback: {best_video['url'][:60]}...")
-                filename = self._generate_filename(video_url, best_video)
-                cli_success = network.download_with_idm_cli(best_video, filename)
-                return cli_success
-            else:
-                self.log("  No video URLs captured from network either")
-                return False
+                self.log(f"  Captured stream: {best_video['url'][:80]}")
+                cookies = await network.export_cookies(self.browser.context, video_url)
+                return await downloader.download(
+                    best_video["url"],
+                    extra_headers=best_video.get("request_headers"),
+                    cookies=cookies,
+                )
+
+            self.log("  No video URL found via any method")
+            return False
 
         except Exception as e:
-            self.log(f"  ERROR processing video: {e}")
+            self.log(f"  ERROR: {e}")
             return False
         finally:
-            # Close the video tab
             if video_page:
                 try:
                     await video_page.close()
                 except Exception:
                     pass
 
-    def _generate_filename(self, page_url: str, video_info: dict) -> str:
-        """Generate a filename for the downloaded video."""
-        from urllib.parse import urlparse, parse_qs
-        import hashlib
+    async def _extract_direct_video_link(
+        self, page: Page, page_url: str
+    ) -> Optional[str]:
+        """Look for a direct video download URL on the page.
 
-        parsed = urlparse(page_url)
-        path_parts = [p for p in parsed.path.split("/") if p]
+        Checks, in order:
+        1. A site-profile-configured CSS selector (``direct_link_selector``).
+        2. Any <a href> pointing to a file with a video extension.
+        """
+        profile = get_site_profile(self.config, page_url)
+        selector = profile.get("direct_link_selector", "")
 
-        # Try to get a meaningful name from URL
-        if path_parts:
-            name = path_parts[-1]
-            # Remove common suffixes
-            for suffix in [".html", ".htm", ".php", ".asp"]:
-                name = name.replace(suffix, "")
-        else:
-            # Use hash of URL as filename
-            name = hashlib.md5(page_url.encode()).hexdigest()[:12]
+        if selector:
+            try:
+                el = await page.query_selector(selector)
+                if el:
+                    href = await el.get_attribute("href")
+                    if href and href.startswith("http"):
+                        return href
+            except Exception:
+                pass
 
-        # Determine extension from content type
-        content_type = video_info.get("content_type", "")
-        if "mp4" in content_type:
-            ext = ".mp4"
-        elif "webm" in content_type:
-            ext = ".webm"
-        else:
-            ext = ".mp4"  # Default
+        # Generic fallback: any <a> whose href contains a video extension
+        try:
+            found = await page.evaluate("""
+                () => {
+                    const exts = ['.mp4', '.webm', '.mkv', '.avi', '.flv', '.mov'];
+                    for (const a of document.querySelectorAll('a[href]')) {
+                        const href = a.href.toLowerCase();
+                        if (exts.some(ext => href.includes(ext))) {
+                            return a.href;
+                        }
+                    }
+                    return null;
+                }
+            """)
+            if found:
+                return found
+        except Exception:
+            pass
 
-        # Add resolution if known
-        resolution = video_info.get("resolution", "")
-        if resolution:
-            name = f"{name}_{resolution}"
+        return None
 
-        return f"{name}{ext}"
+    async def _goto_with_retry(self, page: Page, url: str) -> bool:
+        """Navigate to url with one automatic retry on timeout.
+
+        Returns True on success, False if both attempts fail.
+        """
+        timeout = self.config.get("timeout_page_load", 60000)
+        for attempt in (1, 2):
+            try:
+                await page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+                await asyncio.sleep(2)
+                return True
+            except Exception as e:
+                if attempt == 1 and "timeout" in str(e).lower():
+                    self.log(f"  Page load timed out, retrying: {url}")
+                else:
+                    self.log(f"  ERROR: Failed to load page: {e}")
+                    return False
+        return False
+
+    async def _scroll_to_bottom(self, page: Page) -> None:
+        """Scroll the page to the bottom in steps so lazy-loaded content renders.
+
+        Driven from Python so each step gets a real async sleep before the
+        next height check — avoiding the race where JS measures scrollHeight
+        before the browser has painted new content.
+        """
+        try:
+            prev_height = -1
+            for _ in range(40):  # max 40 steps (~20 s at 500 ms each)
+                await page.evaluate(
+                    "window.scrollTo(0, Math.max("
+                    "document.body.scrollHeight,"
+                    "document.documentElement.scrollHeight))"
+                )
+                await asyncio.sleep(0.5)
+                height = await page.evaluate(
+                    "Math.max(document.body.scrollHeight,"
+                    "document.documentElement.scrollHeight)"
+                )
+                if height == prev_height:
+                    break
+                prev_height = height
+            # Scroll back to top so the page looks normal before discovery
+            await page.evaluate("window.scrollTo(0, 0)")
+            await asyncio.sleep(0.5)
+        except Exception:
+            pass
