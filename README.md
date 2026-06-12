@@ -5,6 +5,7 @@ A Python desktop tool that automatically downloads videos from any listing page 
 ---
 
 ## Table of Contents
+
 - [How It Works](#how-it-works)
 - [Architecture](#architecture)
 - [File Structure](#file-structure)
@@ -52,12 +53,13 @@ A Python desktop tool that automatically downloads videos from any listing page 
 ```
 
 **Flow:**
+
 1. User pastes a listing page URL (e.g. a category page with 10 video cards)
 2. Tool opens Chrome (with optional AdGuard AdBlocker) and navigates to the page
 3. `VideoDiscoverer` finds all detail-page URLs on the listing (using per-site CSS selectors)
 4. For **each video URL**, sequentially:
    - **Primary path** (sites yt-dlp supports natively, e.g. YouTube): yt-dlp downloads directly — no browser tab opened per video
-   - **Fallback path** (e.g. example-site.com): opens the detail page in a tab, looks for a direct `.mp4` download link; if none found, captures the video stream URL from network traffic and passes it to yt-dlp with request headers and cookies
+   - **Fallback path** (e.g. some-page.com): opens the detail page in a tab, looks for a direct `.mp4` download link; if none found, captures the video stream URL from network traffic and passes it to yt-dlp with request headers and cookies
 5. Closes tab (if opened), waits `timeout_between_videos`, moves to next video
 6. If pagination is enabled, navigates to the next page and repeats
 
@@ -66,13 +68,15 @@ A Python desktop tool that automatically downloads videos from any listing page 
 ## Architecture
 
 ### Primary Method: yt-dlp Direct Download
+
 - yt-dlp has built-in extractors for ~1800 sites (YouTube, Vimeo, Twitch, etc.)
 - No browser tab is opened per video — yt-dlp fetches the page and stream itself
 - Handles HLS, DASH, progressive MP4; merges video+audio via ffmpeg
 - **Format selection**: configurable via `yt_dlp_format` (default `bv*+ba/b` = best video + best audio)
 
 ### Fallback Method: Browser Tab + Direct Link / Network Capture
-- Used when yt-dlp has no native extractor for the site (e.g. example-site.com)
+
+- Used when yt-dlp has no native extractor for the site (e.g. some-page.com)
 - Opens the detail page in a Playwright tab
 - **Step 1**: looks for a direct `<a href=".mp4">` download link (configured via `direct_link_selector` in the site profile)
 - **Step 2**: if no direct link, triggers video playback and captures the stream URL from network traffic, then passes it to yt-dlp with the captured request headers and page cookies
@@ -104,6 +108,7 @@ idm-crawl/
 ## Prerequisites
 
 ### Software Required
+
 1. **Python 3.9+**
 2. **Google Chrome** installed
 3. **ffmpeg** — required for merging video+audio streams (HLS/DASH/best quality)
@@ -145,16 +150,16 @@ python app.py
 
 ### GUI Controls
 
-| Control | Description |
-|---|---|
-| **URL field** | Paste the listing page URL (e.g. `https://example-site.com/video-category/amv/`) |
-| **Download Location** | Local folder where videos will be saved |
-| **Enable pagination** | Tick to process multiple pages |
-| **Start / End page** | Page range (e.g. 1 to 5 = 50 videos at 10/page) |
-| **Page selector** | CSS selector for pagination links (not needed for URL-template sites like example-site.com) |
-| **▶ Start Download All** | Discover videos and start sequential download |
-| **■ Stop** | Stop after the current video finishes |
-| **⚙ Settings** | Configure download folder, yt-dlp format string, AdGuard path, timeouts |
+| Control                  | Description                                                                              |
+| ------------------------ | ---------------------------------------------------------------------------------------- |
+| **URL field**            | Paste the listing page URL (e.g. `https://some-page.com/video-category/amv/`)            |
+| **Download Location**    | Local folder where videos will be saved                                                  |
+| **Enable pagination**    | Tick to process multiple pages                                                           |
+| **Start / End page**     | Page range (e.g. 1 to 5 = 50 videos at 10/page)                                          |
+| **Page selector**        | CSS selector for pagination links (not needed for URL-template sites like some-page.com) |
+| **▶ Start Download All** | Discover videos and start sequential download                                            |
+| **■ Stop**               | Stop after the current video finishes                                                    |
+| **⚙ Settings**           | Configure download folder, yt-dlp format string, AdGuard path, timeouts                  |
 
 ---
 
@@ -168,24 +173,27 @@ For listing pages with multiple pages (e.g. 10 videos/page × 5 pages = 50 video
 
 The tool supports two navigation modes, chosen automatically per site:
 
-**URL-template mode** (example-site.com and similar `/page/N/` sites):
+**URL-template mode** (some-page.com and similar `/page/N/` sites):
+
 - Constructs the next page URL directly — fast and reliable
 - Configured via `pagination_url_template` in the site profile
 - No CSS selector needed in the UI
 
 **Link-click mode** (other sites):
+
 - Finds the page number link in the DOM and clicks it
 - Configure via the **Page selector** field in the UI, or `page_number_selector` in the site profile
 
 ### `config.json` example
+
 ```json
 {
-    "pagination": {
-        "enabled": true,
-        "start_page": 1,
-        "end_page": 5,
-        "delay_between_pages": 3000
-    }
+  "pagination": {
+    "enabled": true,
+    "start_page": 1,
+    "end_page": 5,
+    "delay_between_pages": 3000
+  }
 }
 ```
 
@@ -212,11 +220,11 @@ The tool supports two navigation modes, chosen automatically per site:
 
 ### yt-dlp Format String
 
-| Value | Meaning | Requires ffmpeg |
-|---|---|---|
-| `bv*+ba/b` | Best video + best audio (merges if separate) — **default** | Yes |
-| `best` | Best single-file stream, no merging | No |
-| `bestvideo[height<=1080]+bestaudio/best` | Cap at 1080p | Yes |
+| Value                                    | Meaning                                                    | Requires ffmpeg |
+| ---------------------------------------- | ---------------------------------------------------------- | --------------- |
+| `bv*+ba/b`                               | Best video + best audio (merges if separate) — **default** | Yes             |
+| `best`                                   | Best single-file stream, no merging                        | No              |
+| `bestvideo[height<=1080]+bestaudio/best` | Cap at 1080p                                               | Yes             |
 
 Change in **⚙ Settings → yt-dlp format string**, or edit `config.json` directly.
 
@@ -226,9 +234,10 @@ Change in **⚙ Settings → yt-dlp format string**, or edit `config.json` direc
 
 Site profiles configure per-site discovery and download behaviour in `config.json` under `site_profiles`.
 
-### example-site.com (built-in)
+### some-page.com (built-in)
+
 ```json
-"example-site.com": {
+"some-page.com": {
     "video_link_selector": "h5 a",
     "video_link_patterns": ["/video/"],
     "direct_link_selector": "a.dl-btn, a[href$='.mp4']",
@@ -258,24 +267,29 @@ If the site has no direct download link and no yt-dlp extractor, the network cap
 ## Troubleshooting
 
 ### "No video links found"
+
 - The listing page may render links via JavaScript — increase `timeout_page_load` (try 10000)
 - Update `video_link_selector` in the site profile: open DevTools on the listing page, find the video card title `<a>`, and copy its CSS path
 
 ### "DL link not found on detail page"
+
 - `direct_link_selector` doesn't match the current page structure
 - Inspect the DL button in DevTools and update the selector in `config.json`
 
 ### "yt-dlp download failed"
+
 - Check the log for the specific yt-dlp error
 - **"ffmpeg not found"**: install ffmpeg and add to PATH, or change `yt_dlp_format` to `best`
 - Run `yt-dlp <url>` in the terminal to see the raw error
 
 ### "Playwright error / browser won't launch"
+
 ```powershell
 python -m playwright install chromium
 ```
 
 ### "Stop doesn't work immediately"
+
 Stop is checked between videos. The current download will finish before stopping.
 
 ---
@@ -283,36 +297,44 @@ Stop is checked between videos. The current download will finish before stopping
 ## How Each Module Works (for debugging)
 
 ### `app.py` — GUI & Threading
+
 - Tkinter on main thread; downloads in a background thread via `asyncio.new_event_loop()`
 - Thread-safe logging via `queue.Queue`; main thread polls every 100ms
 
 ### `browser.py` — Browser Launch
+
 - `playwright.chromium.launch_persistent_context()` — required for extensions
 - Loads AdGuard if path is configured; otherwise no extensions
 - Always headed (`headless=False`)
 
 ### `discoverer.py` — Link Discovery
+
 - Three strategies: CSS selector + URL pattern matching + thumbnail proximity
 - Filters excluded patterns and non-video URLs; deduplicates results
 
 ### `downloader.py` — yt-dlp Wrapper
+
 - `is_likely_supported(url)`: checks yt-dlp's extractor registry — no network requests
 - `download(url, extra_headers, cookies)`: runs `yt_dlp.YoutubeDL().download()` via `asyncio.to_thread`
 - Logs progress at 10% intervals; skips already-downloaded files
 
 ### `network_monitor.py` — Stream Capture (fallback)
+
 - Attaches to `page.on("response")`, captures `video/*` responses with request headers
 - `export_cookies(context, url)`: exports cookies from the Playwright context for the video's domain
 
 ### `orchestrator.py` — Main Loop
+
 - Pagination loop → per-page discovery → per-video download
 - `_process_single_video`: yt-dlp direct → open tab → direct link → network capture → yt-dlp with headers/cookies
 
 ### `paginator.py` — Page Navigation
+
 - URL-template mode: builds `/page/N/` URL and `goto()`s it
 - Click mode: finds page number `<a>` by text, clicks, verifies content changed
 
 ### `player.py` — Playback Trigger (fallback only)
+
 - Only runs when no direct link found and yt-dlp doesn't support the site
 - Strategies: JS `video.play()` → click `<video>` → play button selectors → center click → overlay detection
 
@@ -321,6 +343,7 @@ Stop is checked between videos. The current download will finish before stopping
 ## Development Notes
 
 ### Verifying the Setup
+
 ```powershell
 # Confirm yt-dlp is installed
 python -c "import yt_dlp; print(yt_dlp.version.__version__)"
@@ -330,7 +353,7 @@ python -c "
 from downloader import YtDlpDownloader
 d = YtDlpDownloader({})
 print(d.is_likely_supported('https://www.youtube.com/watch?v=abc'))   # True
-print(d.is_likely_supported('https://example-site.com/video/some-slug/'))  # False
+print(d.is_likely_supported('https://some-page.com/video/some-slug/'))  # False
 "
 
 # Test yt-dlp standalone on a YouTube URL (no actual download)
@@ -338,6 +361,7 @@ yt-dlp "https://www.youtube.com/watch?v=BaW_jenozKc" -f best --no-download
 ```
 
 ### Adding Support for a New Site
+
 1. Check if yt-dlp already supports it: `yt-dlp <url> --no-download`
 2. If yes: nothing to do — `is_likely_supported()` returns True and yt-dlp handles it
 3. If no: add a site profile with `direct_link_selector` if the page has a DL link; otherwise the network capture fallback runs automatically
@@ -345,4 +369,5 @@ yt-dlp "https://www.youtube.com/watch?v=BaW_jenozKc" -f best --no-download
 ---
 
 ## License
+
 Personal use tool. Not intended for distribution or commercial use.
