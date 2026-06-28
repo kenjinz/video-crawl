@@ -11,8 +11,12 @@ CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.j
 # first load so existing config.json files don't cause errors.
 _IDM_REMOVED_KEYS = {"idm_path", "idm_extension_path", "idm_selectors", "timeout_idm_panel"}
 
+# Maximum number of recently-used URLs kept in url_history.
+URL_HISTORY_MAX = 10
+
 DEFAULT_CONFIG = {
     "download_dir": "C:\\Downloads\\Videos",
+    "url_history": [],
     "chrome_user_data_dir": "",
     "adguard_extension_path": "",
     "yt_dlp_format": "bv*+ba/b",
@@ -158,6 +162,48 @@ def auto_detect_adguard_extension_path() -> str:
             return versions[0]
 
     return ""
+
+
+def add_url_to_history(config: dict, url: str, max_items: int = URL_HISTORY_MAX) -> list:
+    """Record a URL in config['url_history'], most-recent-first.
+
+    De-duplicates (re-using an existing URL moves it to the front), caps the
+    list at ``max_items``, and ignores blank/whitespace-only URLs. Tolerates a
+    missing or non-list ``url_history`` value. Mutates ``config`` in place and
+    returns the updated list. Caller is responsible for persisting via
+    ``save_config``.
+    """
+    history = config.get("url_history")
+    if not isinstance(history, list):
+        history = []
+
+    url = (url or "").strip()
+    if not url:
+        config["url_history"] = history
+        return history
+
+    # Drop any existing occurrence, then prepend so the URL becomes most-recent.
+    history = [u for u in history if u != url]
+    history.insert(0, url)
+    del history[max_items:]
+
+    config["url_history"] = history
+    return history
+
+
+def remove_url_from_history(config: dict, url: str) -> list:
+    """Remove ``url`` from config['url_history'] if present.
+
+    Tolerates a missing or non-list ``url_history`` value. Mutates ``config`` in
+    place and returns the updated list. Caller persists via ``save_config``.
+    """
+    history = config.get("url_history")
+    if not isinstance(history, list):
+        history = []
+
+    history = [u for u in history if u != url]
+    config["url_history"] = history
+    return history
 
 
 def ensure_download_dir(config: dict) -> None:

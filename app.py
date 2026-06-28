@@ -9,7 +9,8 @@ from typing import Optional
 
 from config import (
     load_config, save_config,
-    auto_detect_adguard_extension_path, ensure_download_dir
+    auto_detect_adguard_extension_path, ensure_download_dir,
+    add_url_to_history, remove_url_from_history,
 )
 from browser import BrowserManager
 from orchestrator import DownloadOrchestrator
@@ -50,8 +51,18 @@ class App:
 
         ttk.Label(url_frame, text="URL:").pack(side=tk.LEFT, padx=(0, 5))
         self._url_var = tk.StringVar()
-        url_entry = ttk.Entry(url_frame, textvariable=self._url_var, width=70)
-        url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        # Editable combobox: type a new URL or pick a previously-used one.
+        self._url_combo = ttk.Combobox(
+            url_frame, textvariable=self._url_var, width=70,
+            values=self.config.get("url_history", []),
+        )
+        self._url_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+
+        # Remove the current URL from saved history.
+        self._url_remove_btn = ttk.Button(
+            url_frame, text="✕", width=3, command=self._remove_current_url
+        )
+        self._url_remove_btn.pack(side=tk.LEFT)
 
         # --- Download Path Section ---
         path_frame = ttk.LabelFrame(main_frame, text="Download Location", padding=5)
@@ -149,6 +160,20 @@ class App:
                 save_config(self.config)
                 self._log_message(f"Auto-detected AdGuard AdBlocker: {detected}")
 
+    def _refresh_url_history(self):
+        """Update the URL combobox dropdown from the persisted history."""
+        self._url_combo["values"] = self.config.get("url_history", [])
+
+    def _remove_current_url(self):
+        """Remove the URL currently shown in the field from saved history."""
+        url = self._url_var.get().strip()
+        if not url:
+            return
+        remove_url_from_history(self.config, url)
+        save_config(self.config)
+        self._refresh_url_history()
+        self._url_var.set("")
+
     def _browse_path(self):
         """Open directory picker for download location."""
         directory = filedialog.askdirectory(
@@ -221,6 +246,10 @@ class App:
         page_selector = self._page_selector_var.get().strip()
         if page_selector:
             self.config["pagination"]["page_number_selector"] = page_selector
+
+        # Remember the normalized URL for future sessions (most-recent-first).
+        add_url_to_history(self.config, url)
+        self._refresh_url_history()
 
         save_config(self.config)
         ensure_download_dir(self.config)
