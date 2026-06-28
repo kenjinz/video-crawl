@@ -10,6 +10,9 @@ build/
 # Generated files
 idm_dom_dump.html
 
+# Machine-specific shortcuts (regenerate with install_shortcut.ps1)
+*.lnk
+
 # IDE
 .vscode/
 .idea/
