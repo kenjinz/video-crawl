@@ -8,7 +8,6 @@ Supports two modes depending on the site profile:
 """
 
 import asyncio
-import re
 from typing import Optional, List, Dict
 from urllib.parse import urlparse, urljoin
 from playwright.async_api import Page
@@ -117,8 +116,9 @@ class Paginator:
         self, page: Page, page_url: str, target_page: int, template: str
     ) -> bool:
         """Navigate by constructing the target URL from a template."""
-        base = self._strip_page_suffix(page_url)
-        url = template.replace("{base}", base).replace("{n}", str(target_page))
+        # Shared with marker_range so both paths agree on pagination URLs.
+        from marker_range import build_page_url
+        url = build_page_url(page_url, target_page, template)
         self.log(f"  Navigating to {url}")
         try:
             await page.goto(
@@ -291,13 +291,6 @@ class Paginator:
         """Return the pagination URL template from the site profile, or empty string."""
         profile = get_site_profile(self.config, page_url)
         return profile.get("pagination_url_template", "")
-
-    @staticmethod
-    def _strip_page_suffix(url: str) -> str:
-        """Remove an existing /page/N/ suffix so the base URL can be reused."""
-        url = url.rstrip("/") + "/"
-        url = re.sub(r"page/\d+/", "", url)
-        return url
 
     def _get_selector(self, page_url: str) -> str:
         """Get the pagination selector for the current site."""

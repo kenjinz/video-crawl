@@ -24,6 +24,9 @@ DEFAULT_CONFIG = {
     "timeout_page_load": 60000,
     "timeout_video_play": 10000,
     "timeout_between_videos": 3000,
+    # Safety cap for marker-range download: max listing pages to scan when
+    # searching for the marker title before giving up (fail-closed).
+    "marker_scan_max_pages": 50,
     "pagination": {
         "enabled": False,
         "start_page": 1,

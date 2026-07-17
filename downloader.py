@@ -132,7 +132,10 @@ class YtDlpDownloader:
         merge_fmt = self.config.get("yt_dlp_merge_format", "mp4")
         self._last_logged_pct = -1
 
-        outtmpl = (
+        # A caller may pre-set an explicit output template/path (e.g. the
+        # marker-range downloader names files "Author - Title.mp4"). Otherwise
+        # fall back to yt-dlp's page title.
+        outtmpl = self.config.get("outtmpl") or (
             os.path.join(download_dir, "%(title)s.%(ext)s")
             if download_dir
             else "%(title)s.%(ext)s"

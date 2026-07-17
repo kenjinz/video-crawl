@@ -14,6 +14,7 @@ from config import (
 )
 from browser import BrowserManager
 from orchestrator import DownloadOrchestrator
+from marker_range import MarkerRangeDownloader
 
 
 class App:
@@ -32,6 +33,7 @@ class App:
         # State
         self._browser_manager: Optional[BrowserManager] = None
         self._orchestrator: Optional[DownloadOrchestrator] = None
+        self._marker_dl: Optional[MarkerRangeDownloader] = None
         self._running = False
         self._async_loop: Optional[asyncio.AbstractEventLoop] = None
 
@@ -107,6 +109,28 @@ class App:
         )
         ttk.Entry(pagination_frame, textvariable=self._page_selector_var, width=30).pack(
             side=tk.LEFT, fill=tk.X, expand=True)
+
+        # --- Marker Range Download Section ---
+        marker_frame = ttk.LabelFrame(
+            main_frame, text="Marker Range Download", padding=5)
+        marker_frame.pack(fill=tk.X, pady=(0, 10))
+
+        ttk.Label(marker_frame, text="Stop at title:").pack(side=tk.LEFT, padx=(0, 5))
+        self._marker_title_var = tk.StringVar()
+        ttk.Entry(marker_frame, textvariable=self._marker_title_var, width=40).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+
+        self._marker_btn = ttk.Button(
+            marker_frame, text="⏬ Download up to title",
+            command=self._start_marker_download)
+        self._marker_btn.pack(side=tk.LEFT)
+
+        ttk.Label(
+            main_frame,
+            text="(downloads from page 1 up to and including the first video "
+                 "whose title matches, then stops)",
+            font=("Segoe UI", 8), foreground="gray",
+        ).pack(anchor=tk.W, pady=(0, 10))
 
         # --- Control Buttons ---
         ctrl_frame = ttk.Frame(main_frame)
@@ -313,17 +337,87 @@ class App:
             self._browser_manager = None
             self._orchestrator = None
 
+    def _start_marker_download(self):
+        """Start a marker-range download (page 1 → first title match)."""
+        url = self._url_var.get().strip()
+        if not url:
+            messagebox.showwarning("No URL", "Please enter a URL to process.")
+            return
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+            self._url_var.set(url)
+
+        title = self._marker_title_var.get().strip()
+        if not title:
+            messagebox.showwarning(
+                "No title", "Enter part of the title of the video to stop at.")
+            return
+
+        download_dir = self._path_var.get().strip()
+        if download_dir:
+            self.config["download_dir"] = download_dir
+
+        add_url_to_history(self.config, url)
+        self._refresh_url_history()
+        save_config(self.config)
+        ensure_download_dir(self.config)
+
+        self._running = True
+        self._start_btn.config(state=tk.DISABLED)
+        self._marker_btn.config(state=tk.DISABLED)
+        self._stop_btn.config(state=tk.NORMAL)
+        self._status_var.set("Scanning...")
+
+        thread = threading.Thread(
+            target=self._run_marker_thread, args=(url, title), daemon=True)
+        thread.start()
+
+    def _run_marker_thread(self, url: str, title: str):
+        """Background thread running the async marker-range download."""
+        loop = asyncio.new_event_loop()
+        self._async_loop = loop
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(self._async_marker(url, title))
+        except Exception as e:
+            self._log_message(f"ERROR: {e}")
+        finally:
+            loop.close()
+            self._async_loop = None
+            self.root.after(0, self._on_download_finished)
+
+    async def _async_marker(self, url: str, title: str):
+        """Async marker-range flow. crawl4ai self-manages its browser — no
+        BrowserManager needed here."""
+        self.root.after(0, lambda: self._status_var.set("Scanning..."))
+        self._marker_dl = MarkerRangeDownloader(self.config, self._log_message)
+        try:
+            summary = await self._marker_dl.run(url, title)
+            if not summary.get("matched"):
+                self.root.after(0, lambda: self._progress_var.set(
+                    f"Marker not found ({summary.get('pages_scanned', 0)} "
+                    f"pages scanned) — nothing downloaded"))
+            else:
+                self.root.after(0, lambda: self._progress_var.set(
+                    f"Done: {summary['completed']} downloaded, "
+                    f"{summary['failed']} failed, {summary['skipped']} skipped"))
+        finally:
+            self._marker_dl = None
+
     def _stop_download(self):
-        """Request stop of the download process."""
+        """Request stop of the download process (either mode)."""
         if self._orchestrator:
             self._orchestrator.request_stop()
+        if self._marker_dl:
+            self._marker_dl.request_stop()
         self._status_var.set("Stopping...")
         self._stop_btn.config(state=tk.DISABLED)
 
     def _on_download_finished(self):
-        """Called when download thread completes."""
+        """Called when a download thread completes (either mode)."""
         self._running = False
         self._start_btn.config(state=tk.NORMAL)
+        self._marker_btn.config(state=tk.NORMAL)
         self._stop_btn.config(state=tk.DISABLED)
         self._status_var.set("Ready")
 

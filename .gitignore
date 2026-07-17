@@ -10,6 +10,29 @@ build/
 # Generated files
 idm_dom_dump.html
 
+# User-specific / site-naming files kept LOCAL, never pushed:
+#  - config.json is generated from DEFAULT_CONFIG on first run and holds the
+#    user's download_dir + url_history (which names scraped sites).
+#  - web-structure.md is a hand-written reference that names a specific site.
+config.json
+web-structure.md
+
+# Auto-generated site structure references (site_analyzer.py).
+# These name the exact sites being scraped — keep them LOCAL, never push.
+# The workflow README is kept; only the per-site docs are ignored.
+docs/sites/*
+!docs/sites/README.md
+# crawl4ai's on-disk render cache (may contain scraped page content)
+.crawl4ai/
+
+# pytest / coverage artifacts
+.coverage
+.pytest_cache/
+htmlcov/
+
+# ai-devkit local knowledge DB — binary, user-local, may contain site names
+memory/memory.db
+
 # Machine-specific shortcuts (regenerate with install_shortcut.ps1)
 *.lnk
 
