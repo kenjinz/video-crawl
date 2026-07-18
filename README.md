@@ -262,6 +262,33 @@ Site profiles configure per-site discovery and download behaviour in `config.jso
 
 If the site has no direct download link and no yt-dlp extractor, the network capture fallback runs automatically.
 
+### Automatic profile derivation (unknown sites)
+
+You don't have to hand-write a profile for every site. When you start a download
+on a URL that matches **no** specific site profile (i.e. it would fall back to
+the generic `default` profile), the tool automatically:
+
+1. Renders the listing page once with crawl4ai.
+2. Derives a profile (video-link selector, URL patterns, pagination) using the
+   same heuristics as `site_analyzer.py` — **no AI/LLM, just a few seconds**.
+3. Uses that profile for the run to download the current page and follow
+   pagination.
+
+This is **stateless**: the derived profile lives in memory for that run only —
+nothing is written to `config.json`, so your config stays clean.
+
+**Fail-closed:** if a confident profile can't be derived, the tool downloads
+**nothing** and logs "could not derive a profile for this site" rather than
+guessing and grabbing wrong links.
+
+Notes:
+- Sites with a specific profile (e.g. the built-in `/video-category/` ViewTube
+  profile used by example-site) are **never** affected — they use their profile
+  exactly as before.
+- The **"Download up to title"** (marker-range) mode is currently scoped to the
+  ViewTube/`/video-category/` layout; auto-derivation powers the normal
+  "Start Download All" + pagination flow on new sites.
+
 ---
 
 ## Troubleshooting

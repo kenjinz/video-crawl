@@ -11,6 +11,7 @@ from player import VideoPlayer
 from network_monitor import NetworkMonitor
 from paginator import Paginator
 from config import get_site_profile
+from auto_profiler import AutoProfiler
 
 
 class DownloadOrchestrator:
@@ -69,6 +70,18 @@ class DownloadOrchestrator:
 
         # Scroll to bottom so lazy-loaded cards and pagination render fully
         await self._scroll_to_bottom(main_page)
+
+        # Auto-profile: for sites not covered by a specific profile, derive one
+        # on the fly so discovery/pagination understand the page. Fail-closed:
+        # if a profile can't be confidently derived, download nothing. Sites
+        # with a known specific profile (e.g. example-site) skip this entirely.
+        profiler = AutoProfiler(self.config, self.log)
+        if not await profiler.ensure_profile(page_url):
+            self.log("Could not derive a profile for this site — "
+                     "downloading nothing.")
+            await main_page.close()
+            self._current_status = "done"
+            return results
 
         # Determine pagination range
         paginator = Paginator(self.config, self.log)
