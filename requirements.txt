@@ -2,6 +2,9 @@ playwright>=1.40.0
 yt-dlp>=2024.1.0
 crawl4ai>=0.5.0
 beautifulsoup4>=4.12.0
+# Bundled ffmpeg binary (get_ffmpeg_exe) so merging works without a system
+# ffmpeg install — wired into yt-dlp via ffmpeg_location (see bootstrap.py).
+imageio-ffmpeg>=0.5.1
 
 # Dev/test dependencies
 pytest>=8.0.0

@@ -169,6 +169,18 @@ class YtDlpDownloader:
         if cookie_file:
             opts["cookiefile"] = cookie_file
 
+        # Point yt-dlp at the bundled ffmpeg (imageio-ffmpeg) so merging works
+        # without a system ffmpeg install. Guarded: only set when it resolves.
+        try:
+            import bootstrap
+            ff = bootstrap.ffmpeg_path()
+            if ff and os.path.exists(ff):
+                opts["ffmpeg_location"] = ff
+        except Exception:
+            # No bundled ffmpeg available (e.g. dev without imageio-ffmpeg):
+            # fall back to yt-dlp's own PATH lookup.
+            pass
+
         return opts
 
     @staticmethod

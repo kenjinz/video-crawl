@@ -1,5 +1,14 @@
 """Video Auto-Downloader - Tkinter GUI Application."""
 
+# IMPORTANT: point Playwright/crawl4ai at the per-user browsers dir BEFORE any
+# module that imports Playwright is loaded. Playwright reads
+# PLAYWRIGHT_BROWSERS_PATH exactly once at import; the imports below
+# (browser/orchestrator/marker_range) transitively import it, so this must come
+# first. See bootstrap.set_browser_env / design decision D-B3.
+import bootstrap
+bootstrap.set_browser_env()
+
+import sys
 import asyncio
 import threading
 import queue
@@ -23,7 +32,11 @@ class App:
     def __init__(self):
         self.config = load_config()
         self.root = tk.Tk()
-        self.root.title("Video Auto-Downloader")
+        try:
+            from version import __version__ as _ver
+        except Exception:
+            _ver = "dev"
+        self.root.title(f"Video Auto-Downloader v{_ver}")
         self.root.geometry("900x700")
         self.root.minsize(700, 500)
 
@@ -177,6 +190,14 @@ class App:
 
     def _check_first_run(self):
         """Auto-detect AdGuard extension path on first run."""
+        # Responsible-use reminder — this is a general-purpose downloader; the
+        # user is responsible for respecting site terms of service and copyright.
+        # See the LICENSE / README "Legal / Responsible use" section.
+        self._log_message(
+            "General-purpose downloader — you are responsible for respecting "
+            "each site's terms of service and copyright. Provided as-is, no "
+            "warranty (MIT). See LICENSE."
+        )
         if not self.config.get("adguard_extension_path"):
             detected = auto_detect_adguard_extension_path()
             if detected:
@@ -312,7 +333,10 @@ class App:
             await self._browser_manager.launch()
         except Exception as e:
             self._log_message(f"ERROR launching browser: {e}")
-            self._log_message("Make sure Playwright is installed: python -m playwright install chromium")
+            self._log_message(
+                "The browser component may be missing or corrupt. Restart the "
+                "app to re-run setup (it re-downloads Chromium automatically)."
+            )
             return
 
         # Create orchestrator and run
@@ -559,7 +583,74 @@ class SettingsDialog:
         self.window.destroy()
 
 
+def _run_bootstrap_with_splash():
+    """Run first-run provisioning, showing a minimal progress window.
+
+    On BootstrapError, show the actionable message and exit non-zero (the GUI
+    can't run without Chromium).
+    """
+    splash = tk.Tk()
+    splash.title("Video Auto-Downloader — setup")
+    splash.geometry("460x120")
+    splash.resizable(False, False)
+    # Provisioning can't be cancelled mid-flight; make the window unclosable so
+    # clicking the X can't destroy the root out from under us (which would make
+    # the teardown destroy() below raise TclError and crash main()).
+    splash.protocol("WM_DELETE_WINDOW", lambda: None)
+    label = ttk.Label(splash, text="Starting…", padding=16, wraplength=430)
+    label.pack(fill=tk.BOTH, expand=True)
+
+    def progress(msg: str):
+        # Guard against the window having gone away (defensive; the
+        # WM_DELETE_WINDOW handler already blocks user close).
+        try:
+            if not splash.winfo_exists():
+                return
+            label.config(text=msg)
+            splash.update_idletasks()
+            splash.update()
+        except tk.TclError:
+            pass
+
+    error = {"exc": None}
+
+    # Render the splash once before the (blocking) provisioning call so the
+    # window is visible while ensure_runtime runs. Run provisioning exactly once
+    # on the UI thread; progress() pumps the event loop to keep the window
+    # responsive. (Do NOT also schedule work() via after() — that re-enters
+    # ensure_runtime mid-download.)
+    splash.update_idletasks()
+    splash.update()
+    try:
+        bootstrap.ensure_runtime(progress=progress)
+    except bootstrap.BootstrapError as exc:
+        error["exc"] = exc
+    try:
+        splash.destroy()
+    except tk.TclError:
+        pass
+
+    if error["exc"] is not None:
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror("Setup failed", str(error["exc"]))
+        root.destroy()
+        sys.exit(1)
+
+
 def main():
+    # --version / --selftest: headless, no GUI, no provisioning download.
+    if "--version" in sys.argv:
+        try:
+            from version import __version__
+        except Exception:
+            __version__ = "unknown"
+        print(__version__)
+        return
+    if "--selftest" in sys.argv:
+        sys.exit(bootstrap.selftest())
+
+    _run_bootstrap_with_splash()
     app = App()
     app.run()
 

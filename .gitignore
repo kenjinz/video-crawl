@@ -10,6 +10,12 @@ build/
 # Generated files
 idm_dom_dump.html
 
+# PyInstaller build artifacts (spec is committed; these are generated)
+file_version_info.txt
+build_out*.log
+*.zip
+*.zip.sha256
+
 # User-specific / site-naming files kept LOCAL, never pushed:
 #  - config.json is generated from DEFAULT_CONFIG on first run and holds the
 #    user's download_dir + url_history (which names scraped sites).

@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch: {}   # manual dry-run: builds + selftest + zip, no publish
+
+permissions:
+  contents: write         # create/update Releases with the default GITHUB_TOKEN
+
+# Cancel an in-progress run when a newer one starts for the same ref, so a
+# quick re-tag / re-dispatch doesn't burn double the (2x-multiplier) Windows
+# minutes. Tag runs are kept distinct by ref so real releases never cancel.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          # No pip cache: cache storage shares the account's 500 MB pool with
+          # other repos. Re-downloading deps each run is cheaper than the cache
+          # footprint for an infrequent release workflow.
+
+      - name: Install build + runtime deps (no browsers)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Assert tag matches version.py
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $v = (python -c "import version; print(version.__version__)").Trim()
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          if ($v -ne $tag) { throw "tag '$tag' != version.py '$v'" }
+          Write-Host "version OK: $v"
+
+      - name: Generate version resource
+        shell: pwsh
+        run: python make_version_info.py
+
+      - name: Build (PyInstaller spec)
+        shell: pwsh
+        run: pyinstaller VideoAutoDownloader.spec --clean --noconfirm
+
+      - name: Smoke gate (--selftest, no network/site)
+        shell: pwsh
+        run: |
+          & ".\dist\VideoAutoDownloader\VideoAutoDownloader.exe" --selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed ($LASTEXITCODE)" }
+
+      - name: Package + checksum
+        shell: pwsh
+        run: |
+          $ver = (python -c "import version; print(version.__version__)").Trim()
+          $zip = "VideoAutoDownloader-v$ver.zip"
+          Compress-Archive -Path "dist\VideoAutoDownloader\*" -DestinationPath $zip -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          Set-Content -Path "$zip.sha256" -Value $hash -Encoding ascii
+          Write-Host "built $zip ($hash)"
+
+      - name: Dry-run summary (non-tag runs)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        shell: pwsh
+        run: |
+          # Deliberately do NOT upload an artifact: artifact storage shares the
+          # account's 500 MB pool with other repos. The dry-run's job is to prove
+          # build + --selftest + packaging succeed; the zip is verified above and
+          # discarded with the runner. Only a real tag publishes (as a Release
+          # asset, which does NOT count against the storage quota).
+          Get-ChildItem VideoAutoDownloader-*.zip | ForEach-Object {
+            Write-Host "dry-run built OK: $($_.Name) ($([math]::Round($_.Length/1MB,1)) MB) — not uploaded"
+          }
+
+      - name: Publish Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            VideoAutoDownloader-*.zip
+            VideoAutoDownloader-*.zip.sha256
+          body_path: .github/RELEASE_NOTES_TEMPLATE.md
+          generate_release_notes: true

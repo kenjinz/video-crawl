@@ -4,12 +4,34 @@ A Python desktop tool that automatically downloads videos from any listing page 
 
 ---
 
+## Legal / Responsible use
+
+This is a **general-purpose** video downloader. It is provided as free,
+open-source software under the [MIT License](LICENSE) — **"as is", without
+warranty of any kind**.
+
+**You are solely responsible for how you use it.** Downloading content may be
+restricted by the terms of service of the site you target and by copyright law.
+By using this tool you agree that:
+
+- You will respect the terms of service of any site you access with it.
+- You will only download content you have the legal right to download.
+- The authors and contributors are **not liable** for how you use the software
+  (see the LICENSE's limitation-of-liability clause).
+
+The tool ships with **no site-specific presets for any particular service** —
+site names in examples are placeholders (e.g. `example-site.com`).
+
+---
+
 ## Table of Contents
 
+- [Legal / Responsible use](#legal--responsible-use)
 - [How It Works](#how-it-works)
 - [Architecture](#architecture)
 - [File Structure](#file-structure)
 - [Prerequisites](#prerequisites)
+- [Download & run (release build)](#download--run-release-build)
 - [Installation](#installation)
 - [Usage](#usage)
 - [Pagination](#pagination)
@@ -122,7 +144,30 @@ idm-crawl/
 
 ---
 
+## Download & run (release build)
+
+The easiest way — no Python, no clone, no build:
+
+1. Go to the [**Releases**](https://github.com/kenjinz/idm-crawl/releases) page
+   and download **`VideoAutoDownloader-<version>.zip`**.
+2. **Unzip** it (right-click → Extract All) and keep the whole folder together.
+3. Run **`VideoAutoDownloader.exe`** from inside the folder.
+
+**First launch** downloads a browser component (~150 MB, one-time) and shows a
+short setup window; **ffmpeg is already bundled**. Later launches start
+immediately.
+
+**SmartScreen note:** the build is open-source and **unsigned**, so Windows may
+warn about an "unknown publisher". Click **More info → Run anyway**.
+
+> Prefer to run from source instead? See [Installation](#installation) below.
+
+---
+
 ## Installation
+
+> For development / running from source. End users should use
+> [Download & run](#download--run-release-build) instead.
 
 ```powershell
 # 1. Clone the repo
@@ -395,6 +440,38 @@ yt-dlp "https://www.youtube.com/watch?v=BaW_jenozKc" -f best --no-download
 
 ---
 
+## Building & Releasing (maintainer)
+
+**Local build** (produces the slim one-folder exe + zip + checksum):
+
+```powershell
+.\build.ps1
+# -> dist\VideoAutoDownloader\VideoAutoDownloader.exe
+# -> VideoAutoDownloader-v<version>.zip (+ .sha256)
+```
+
+`build.ps1` generates the Windows version resource, runs PyInstaller
+(`VideoAutoDownloader.spec`), gates on `VideoAutoDownloader.exe --selftest`
+(verifies the frozen bundle without any network/download), then zips + checksums.
+
+**Automated release** (GitHub Actions, `.github/workflows/release.yml`):
+
+1. Bump `__version__` in `version.py`.
+2. Tag and push: `git tag v<version> && git push --tags`.
+3. CI (on `windows-latest`) asserts the tag matches `version.py`, builds, runs
+   `--selftest`, and publishes a **GitHub Release** with the `.zip` + `.sha256`
+   attached. A broken build or failed selftest publishes **nothing**.
+
+Use **Actions → Release → Run workflow** (`workflow_dispatch`) for a dry run: it
+builds and uploads the zip as a workflow artifact **without** creating a Release.
+
+> **Note on size:** the download is ~187 MB (zip). This bundles the Playwright +
+> crawl4ai driver runtimes and ffmpeg; the ~150 MB Chromium is **not** bundled
+> (fetched on first run). It is not code-signed.
+
+---
+
 ## License
 
-Personal use tool. Not intended for distribution or commercial use.
+[MIT](LICENSE) © 2026 kenjinz. Provided "as is", without warranty. See
+[Legal / Responsible use](#legal--responsible-use).

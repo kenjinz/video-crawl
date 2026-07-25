@@ -54,7 +54,7 @@ def test_domain_key_is_lowercase_hostname():
 # is_default_profile  (D2 no-regression gate)
 # --------------------------------------------------------------------------- #
 
-def test_is_default_profile_false_for_known_specific_site():
+def test_is_default_profile_false_for_known_example_site():
     # example-site matches the /video-category/ path key -> specific profile.
     assert is_default_profile(_fresh_config(), HMV_URL) is False
 
