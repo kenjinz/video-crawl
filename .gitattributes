@@ -1,0 +1,24 @@
+# Normalize line endings so scrub/edit churn doesn't inflate diffs.
+# Text files are stored with LF in the repo; Git handles the working-copy EOL.
+* text=auto
+
+# Explicitly LF for source and config (consistent cross-platform diffs).
+*.py    text eol=lf
+*.md    text eol=lf
+*.json  text eol=lf
+*.txt   text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.spec  text eol=lf
+*.cfg   text eol=lf
+*.ini   text eol=lf
+
+# Windows-only scripts keep CRLF.
+*.ps1   text eol=crlf
+*.vbs   text eol=crlf
+
+# Binary assets — never touch EOL.
+*.ico   binary
+*.png   binary
+*.jpg   binary
+*.zip   binary
