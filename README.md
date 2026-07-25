@@ -445,14 +445,26 @@ yt-dlp "https://www.youtube.com/watch?v=BaW_jenozKc" -f best --no-download
 **Local build** (produces the slim one-folder exe + zip + checksum):
 
 ```powershell
+# PowerShell:
 .\build.ps1
-# -> dist\VideoAutoDownloader\VideoAutoDownloader.exe
-# -> VideoAutoDownloader-v<version>.zip (+ .sha256)
+```
+```bash
+# Git Bash (same result, no ExecutionPolicy hassle):
+./build.sh
+```
+```text
+# both produce:
+#   dist/VideoAutoDownloader/VideoAutoDownloader.exe
+#   VideoAutoDownloader-v<version>.zip (+ .sha256)
 ```
 
-`build.ps1` generates the Windows version resource, runs PyInstaller
-(`VideoAutoDownloader.spec`), gates on `VideoAutoDownloader.exe --selftest`
-(verifies the frozen bundle without any network/download), then zips + checksums.
+Both scripts do the same thing: generate the Windows version resource, run
+PyInstaller (`VideoAutoDownloader.spec`), gate on
+`VideoAutoDownloader.exe --selftest` (verifies the frozen bundle without any
+network/download), then zip + checksum. `build.ps1` needs PowerShell (if you hit
+"running scripts is disabled", run it as
+`powershell -ExecutionPolicy Bypass -File .\build.ps1`); `build.sh` runs in Git
+Bash directly.
 
 **Automated release** (GitHub Actions, `.github/workflows/release.yml`):
 
