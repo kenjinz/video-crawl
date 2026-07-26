@@ -109,7 +109,7 @@ site names in examples are placeholders (e.g. `example-site.com`).
 ## File Structure
 
 ```
-idm-crawl/
+video-crawl/
 ├── app.py              # Main entry point, Tkinter GUI
 ├── browser.py          # Playwright browser launch with optional AdGuard extension
 ├── discoverer.py       # Video link detection on a listing page
@@ -148,7 +148,7 @@ idm-crawl/
 
 The easiest way — no Python, no clone, no build:
 
-1. Go to the [**Releases**](https://github.com/kenjinz/idm-crawl/releases) page
+1. Go to the [**Releases**](https://github.com/kenjinz/video-crawl/releases) page
    and download **`VideoAutoDownloader-<version>.zip`**.
 2. **Unzip** it (right-click → Extract All) and keep the whole folder together.
 3. Run **`VideoAutoDownloader.exe`** from inside the folder.
@@ -171,8 +171,8 @@ warn about an "unknown publisher". Click **More info → Run anyway**.
 
 ```powershell
 # 1. Clone the repo
-git clone <your-repo-url>
-cd idm-crawl
+git clone https://github.com/kenjinz/video-crawl.git
+cd video-crawl
 
 # 2. Create virtual environment (recommended)
 python -m venv venv

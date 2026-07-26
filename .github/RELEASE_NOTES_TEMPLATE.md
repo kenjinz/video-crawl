@@ -1,7 +1,7 @@
 ## Video Auto-Downloader
 
 A general-purpose desktop video downloader (Windows). See the
-[Legal / Responsible use](https://github.com/kenjinz/idm-crawl#legal--responsible-use)
+[Legal / Responsible use](https://github.com/kenjinz/video-crawl#legal--responsible-use)
 section — you are responsible for respecting each site's terms of service and
 copyright. Provided as-is, no warranty (MIT).
 
