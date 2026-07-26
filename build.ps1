@@ -22,8 +22,11 @@ $exe = Join-Path $PSScriptRoot "dist\VideoAutoDownloader\VideoAutoDownloader.exe
 if (-not (Test-Path $exe)) { throw "build failed: $exe not found" }
 
 Write-Host "==> Smoke gate: --selftest (no network/site)"
-& $exe --selftest
-if ($LASTEXITCODE -ne 0) { throw "selftest failed (exit $LASTEXITCODE)" }
+# The exe is windowed (console=False), so PowerShell does NOT wait for it with
+# '&' and $LASTEXITCODE stays empty. Start-Process -Wait -PassThru waits and
+# returns the real exit code.
+$proc = Start-Process -FilePath $exe -ArgumentList "--selftest" -Wait -PassThru -NoNewWindow
+if ($proc.ExitCode -ne 0) { throw "selftest failed (exit $($proc.ExitCode))" }
 
 $version = (& $py -c "import version; print(version.__version__)").Trim()
 $zip = Join-Path $PSScriptRoot ("VideoAutoDownloader-v{0}.zip" -f $version)

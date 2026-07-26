@@ -55,8 +55,14 @@ jobs:
       - name: Smoke gate (--selftest, no network/site)
         shell: pwsh
         run: |
-          & ".\dist\VideoAutoDownloader\VideoAutoDownloader.exe" --selftest
-          if ($LASTEXITCODE -ne 0) { throw "selftest failed ($LASTEXITCODE)" }
+          # The exe is built with console=False (GUI subsystem), so PowerShell
+          # does NOT wait for it when invoked with '&' — $LASTEXITCODE comes back
+          # empty and the gate misfires. Start-Process -Wait -PassThru forces the
+          # wait and gives us the real exit code.
+          $p = Start-Process -FilePath ".\dist\VideoAutoDownloader\VideoAutoDownloader.exe" `
+                             -ArgumentList "--selftest" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "selftest failed (exit $($p.ExitCode))" }
+          Write-Host "selftest OK (exit 0)"
 
       - name: Package + checksum
         shell: pwsh
