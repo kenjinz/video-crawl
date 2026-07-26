@@ -23,8 +23,8 @@ description: Define testing approach, test cases, and quality assurance
   match on first card, no-match-within-cap, empty page.
 - Integration: one test wiring `scan()` → `download()` with a stubbed
   `YtDlpDownloader` to assert the correct URL list + filenames are passed.
-- Live end-to-end against example-site.com is **manual** (network + third-party site; not
-  in automated CI). Recorded in Manual Testing.
+- Live end-to-end against example-site.com is **manual** (needs network + a live
+  third-party site; not in automated CI). Recorded in Manual Testing.
 - Framework: `pytest` + `pytest-asyncio` (async loop), `unittest.mock`.
 
 ## Unit Tests

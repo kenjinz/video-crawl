@@ -12,9 +12,12 @@ idm_dom_dump.html
 
 # PyInstaller build artifacts (spec is committed; these are generated)
 file_version_info.txt
-build_out*.log
 *.zip
 *.zip.sha256
+
+# Run/build logs. These capture live scraped URLs and therefore name the
+# specific site being crawled — keep them LOCAL, never push.
+*.log
 
 # User-specific / site-naming files kept LOCAL, never pushed:
 #  - config.json is generated from DEFAULT_CONFIG on first run and holds the
@@ -45,6 +48,9 @@ memory/memory.db
 # IDE
 .vscode/
 .idea/
+
+# Machine-local Claude Code settings (permission allowlist, local exe paths)
+.claude/settings.local.json
 
 # OS
 Thumbs.db

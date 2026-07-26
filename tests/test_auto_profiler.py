@@ -38,7 +38,7 @@ def _fresh_config() -> dict:
     return copy.deepcopy(DEFAULT_CONFIG)
 
 
-HMV_URL = "https://example-site.com/video-category/amv/"
+AMV_URL = "https://example-site.com/video-category/amv/"
 NEW_URL = "https://newsite.example/list/"
 
 
@@ -56,7 +56,7 @@ def test_domain_key_is_lowercase_hostname():
 
 def test_is_default_profile_false_for_known_example_site():
     # example-site matches the /video-category/ path key -> specific profile.
-    assert is_default_profile(_fresh_config(), HMV_URL) is False
+    assert is_default_profile(_fresh_config(), AMV_URL) is False
 
 
 def test_is_default_profile_true_for_unrecognized_site():
@@ -197,7 +197,7 @@ async def test_ensure_profile_known_site_returns_true_without_render():
 
     with mock.patch("auto_profiler.render_page", _render):
         profiler = AutoProfiler(cfg, log_callback=lambda *_: None)
-        result = await profiler.ensure_profile(HMV_URL)
+        result = await profiler.ensure_profile(AMV_URL)
 
     assert result is True
     assert called["render"] is False
@@ -348,7 +348,7 @@ async def test_orchestrator_known_site_skips_derivation_and_proceeds():
             mock.patch.object(orch, "_process_current_page",
                               AsyncMock(return_value=canned)) as proc, \
             mock.patch("auto_profiler.render_page", _render):
-        results = await orch.run(HMV_URL)
+        results = await orch.run(AMV_URL)
 
     # example-site: no derivation render, profiles unchanged, discovery proceeds.
     assert called["render"] is False
