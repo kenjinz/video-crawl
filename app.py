@@ -140,8 +140,8 @@ class App:
 
         ttk.Label(
             main_frame,
-            text="(downloads from page 1 up to and including the first video "
-                 "whose title matches, then stops)",
+            text="(downloads videos newer than the first title match; "
+                 "the matching video is not downloaded)",
             font=("Segoe UI", 8), foreground="gray",
         ).pack(anchor=tk.W, pady=(0, 10))
 

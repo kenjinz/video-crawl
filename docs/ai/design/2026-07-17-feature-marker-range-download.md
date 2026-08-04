@@ -8,13 +8,13 @@ description: Define the technical architecture, components, and data models
 
 > Feature: **marker-range-download**
 > Requirements: `docs/ai/requirements/2026-07-17-feature-marker-range-download.md`
-> Branch: `feature/page-to-md-tooling` (reused)
+> Branch: `feature-marker-range-download`
 
 ## Architecture Overview
 **What is the high-level system structure?**
 
 The feature adds a **marker-range download mode**: scan a category's listing
-pages newest-first, and download every video from page 1 up to and including the
+pages newest-first, and download every video from page 1 up to but excluding the
 first card whose `[Author] Title` label contains a user-supplied substring.
 
 Key design choice: the scan sits entirely on the **crawl4ai / `analyzer` stack**
@@ -87,7 +87,7 @@ class VideoCard:
 class MarkerScanResult:
     matched: bool
     marker: Optional[VideoCard]        # the stop card (None if not found)
-    to_download: List[VideoCard]       # pages 1..N-1 fully + page N up to marker
+    to_download: List[VideoCard]       # pages 1..N-1 fully + page N before marker
     pages_scanned: int
     reason: str                        # "matched" | "not_found" | "empty_page" | "cap_reached"
 ```
@@ -97,8 +97,10 @@ class MarkerScanResult:
    `pagination_url_template` (reusing `Paginator._strip_page_suffix` logic), then
    `analyzer.crawl.render_page(url)` → `PageResult`.
 2. Extract ordered `VideoCard`s from the `PageResult` (links + images).
-3. For each card in DOM order: append to `to_download`, then test the matcher.
-   On first match → set `marker`, stop (inclusive). No match on page → next page.
+3. For each card in DOM order: test the matcher first. On the first match, set
+   `marker` and stop without appending it. Append only nonmatching cards to
+   `to_download`, so the marker is an exclusive sentinel. No match on page →
+   next page.
 4. Terminate on: match, empty page (no cards), or `max_pages` reached.
 5. If `matched`, hand each card's `mp4_url` (or fallback URL) to
    `YtDlpDownloader` with `outtmpl` = sanitized `Author - Title.mp4`.
@@ -244,10 +246,11 @@ download. No new dependencies.
   `paginator.py`, …); the helpers are small and cohesive.
 - **Revisit** only if it grows past ~300 lines.
 
-### D5. Inclusive stop, first (newest) match
-- Restated from requirements: download **up to and including** the first
-  match encountered scanning newest-first. Ambiguity resolved toward the newest
-  card so the range is the smallest that includes the intended video.
+### D5. Exclusive stop, first (newest) match
+- Restated from requirements: download **up to but excluding** the first match
+  encountered scanning newest-first. The matching card is the sentinel; only
+  cards newer than it are queued. A match on the first card therefore succeeds
+  with an empty queue.
 
 ### D6. Page-URL construction shared with Paginator
 - **Chosen:** factor the `/page/{n}/` construction (`_strip_page_suffix` +
@@ -292,9 +295,9 @@ download. No new dependencies.
 ## Requirements Coverage
 | Requirement | Design coverage |
 |---|---|
-| Enter partial title, download p1→marker inclusive | `scan()` loop + inclusive stop (D5) |
+| Enter partial title, download cards newer than marker | `scan()` loop + exclusive stop (D5) |
 | Auto-discover stop point, no page number from user | `scan()` iterates pages until match |
-| Stop mid-page at marker | cards appended in DOM order; break on first match |
+| Stop mid-page before marker | match before append; break on first match |
 | No match → abort, 0 downloads, report | `MarkerScanResult.matched=False`; `run()` skips `download()` (fail-closed) |
 | Derive mp4 from cover, detail fallback | `cover_to_mp4()` + `derive_detail_fields()` fallback |
 | Reuse yt-dlp engine | `YtDlpDownloader.download()` with per-video `outtmpl` |

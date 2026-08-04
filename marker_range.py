@@ -1,5 +1,5 @@
 """Marker-range download: scan a category listing newest-first and download
-every video from page 1 up to and including the first card whose ``[Author]
+every video from page 1 up to but excluding the first card whose ``[Author]
 Title`` label contains a user-supplied substring.
 
 This module holds both the pure, network-free helpers (easy to unit-test) and
@@ -125,8 +125,8 @@ class MarkerScanResult:
 
 
 class MarkerRangeDownloader:
-    """Scan a category listing newest-first and download from page 1 up to and
-    including the first card whose label matches a query substring.
+    """Scan a category listing newest-first and download from page 1 up to but
+    excluding the first card whose label matches a query substring.
 
     The scan renders each listing page with crawl4ai (``render_page``) and
     extracts ordered cards via ``analyzer.derive.extract_cards``.
@@ -153,7 +153,7 @@ class MarkerRangeDownloader:
 
     async def scan(self, category_url: str, query: str,
                    max_pages: Optional[int] = None) -> MarkerScanResult:
-        """Scan pages 1..max_pages for ``query``; collect cards up to+including
+        """Scan pages 1..max_pages for ``query``; collect cards strictly before
         the first (newest) match. Returns a :class:`MarkerScanResult`.
 
         Fail-closed: if no card matches (cap reached or an empty page is hit
@@ -198,7 +198,6 @@ class MarkerRangeDownloader:
                     False, None, [], pages_scanned, "empty_page")
 
             for card in cards:
-                to_download.append(card)
                 if label_matches(card.label, query):
                     self._progress["queued"] = len(to_download)
                     self.log(
@@ -206,6 +205,7 @@ class MarkerRangeDownloader:
                         f"position {card.position}: {card.label}")
                     return MarkerScanResult(
                         True, card, to_download, pages_scanned, "matched")
+                to_download.append(card)
 
             if n < cap and delay:
                 await asyncio.sleep(delay)

@@ -9,9 +9,10 @@ description: Define testing approach, test cases, and quality assurance
 > Feature: **marker-range-download**
 > Design: `docs/ai/design/2026-07-17-feature-marker-range-download.md`
 
-> **Status (2026-07-17):** 44 feature tests green (57 total incl. url-history).
-> `marker_range.py` 90% line coverage (misses are live-I/O branches). All unit +
-> integration scenarios below implemented; manual live run pending.
+> **Status (2026-08-04):** 46 feature tests and 118 repository tests green.
+> `marker_range.py` has 91% line coverage (remaining misses are live-I/O
+> branches). Exclusive-marker scan, progress, download, run, fallback, filename,
+> and CLI dry-run scenarios are covered; manual live checks remain optional.
 
 ## Test Coverage Goals
 **What level of testing do we aim for?**
@@ -61,9 +62,9 @@ description: Define testing approach, test cases, and quality assurance
 - [x] Ignores non-video/category/author/ad anchors (reuses pattern gate)
 
 ### `MarkerRangeDownloader.scan()` — loop/stop logic (mocked render_page)
-- [x] Marker on page 1, position 3 → `to_download` = first 3 cards; `matched`
-- [x] Marker is the very first card → single card queued
-- [x] Marker on page 3 → all of pages 1–2 + page-3 cards up to marker
+- [x] Marker on page 1, position 3 → `to_download` = first 2 cards; marker excluded
+- [x] Marker is the very first card → matched with an empty download queue
+- [x] Marker on page 3 → pages 1–2 + page-3 cards before marker; marker excluded
 - [x] No match within `max_pages` → `matched=False`, `to_download=[]`, `reason="cap_reached"`
 - [x] Empty page before match → stop, `matched=False`, `reason="empty_page"`
 - [x] First (newest) of multiple matches is the stop point
@@ -74,7 +75,8 @@ description: Define testing approach, test cases, and quality assurance
 
 - [x] `run()` with a mocked `render_page` (canned pages) + stubbed
       `YtDlpDownloader.download`: asserts download called once per queued card,
-      in order, with the derived mp4 URL and `Author - Title.mp4` outtmpl.
+      in order, with the derived mp4 URL and `Author - Title.mp4` outtmpl; the
+      matched marker URL is absent.
 - [x] No-match `run()` → `download()` never called (fail-closed integration).
 - [x] Cover-not-derivable card → detail fallback path invoked
       (`_resolve_detail_mp4` mocked to return an mp4) and still downloaded.
@@ -85,9 +87,9 @@ description: Define testing approach, test cases, and quality assurance
 **What user flows need validation?**
 
 - [ ] (Manual) CLI `--dry-run` against a real category prints the correct
-      resolved list up to a known marker.
+      resolved list of videos strictly newer than a known marker.
 - [ ] (Manual) GUI: enter title, run, observe pages 1..N-1 + partial page N
-      download, then stop.
+      download only through the card before the marker, then stop.
 - [ ] Regression: existing fixed-range pagination download still works
       (feature is additive; `DownloadOrchestrator` untouched).
 
@@ -116,7 +118,7 @@ description: Define testing approach, test cases, and quality assurance
 **What requires human validation?**
 
 - [ ] Live `--dry-run` on example-site category → list matches manual expectation.
-- [ ] One real download run stops at the marker and names files
+- [ ] One real download run stops before the marker and names queued files
       `Author - Title.mp4`.
 - [ ] Mistyped title → 0 downloads + "marker not found" message (fail-closed).
 - [ ] GUI Stop button interrupts a scan/download cleanly.

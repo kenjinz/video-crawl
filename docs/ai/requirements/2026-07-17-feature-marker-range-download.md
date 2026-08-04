@@ -7,9 +7,7 @@ description: Clarify the problem space, gather requirements, and define success 
 # Requirements & Problem Understanding
 
 > Feature: **marker-range-download**
-> Branch: `feature/page-to-md-tooling` (reused — see Constraints; the
-> lint-suggested `feature-marker-range-download` branch is intentionally NOT
-> created).
+> Branch: `feature-marker-range-download`
 
 ## Problem Statement
 **What problem are we solving?**
@@ -17,8 +15,8 @@ description: Clarify the problem space, gather requirements, and define success 
 - The downloader today processes a **fixed, pre-configured page range**
   (`pagination.start_page` / `end_page`). The user must know in advance *which
   page* their cut-off video is on and count pages manually.
-- What the user actually wants is: "download everything newer than (and
-  including) *this specific video*, which I'll identify by part of its title."
+- What the user actually wants is: "download everything newer than, but not
+  including, *this specific video*, which I'll identify by part of its title."
   They know the video, not its page number.
 - Affected user: the single desktop user of this tool, downloading from
   WordPress/ViewTube video-category listings (e.g. example-site.com), which are
@@ -32,12 +30,13 @@ description: Clarify the problem space, gather requirements, and define success 
 
 ### Primary goals
 - Let the user enter a **partial title** and download every video from page 1
-  (newest) **up to and including** the first video whose card label contains
+  (newest) **up to but excluding** the first video whose card label contains
   that string, then stop.
 - Discover the stop point automatically by scanning pages in order — the user
   never supplies a page number or position.
-- Stop **mid-page** at the marker: on the page containing the match, download
-  only the cards up to and including it (not the rest of the page).
+- Stop **mid-page** before the marker: on the page containing the match,
+  download only the cards before it (neither the marker nor the rest of the
+  page).
 
 ### Secondary goals
 - Derive each video's direct `.mp4` URL from the **listing page cover image**
@@ -60,8 +59,8 @@ description: Clarify the problem space, gather requirements, and define success 
 **How will users interact with the solution?**
 
 - As the tool user, I want to type part of a video's title and have the tool
-  download every newer video plus that one, so I don't have to figure out page
-  numbers.
+  download every newer video but not that one, so I don't have to figure out
+  page numbers.
 - As the tool user, if I mistype the title, I want the tool to tell me it
   couldn't find the marker and download **nothing**, so a typo never triggers a
   massive unintended download.
@@ -71,11 +70,12 @@ description: Clarify the problem space, gather requirements, and define success 
   3. User starts the "download up to marker" mode.
   4. Tool fetches page 1, lists its 10 cards, checks each label; not found →
      fetches page 2; … until a card label contains the string.
-  5. Tool downloads pages 1..(X-1) fully and page X up to+including the match,
-     then stops and reports.
+  5. Tool downloads pages 1..(X-1) fully and page X only up to (but excluding)
+     the match, then stops and reports.
 - **Edge cases:**
-  - Marker on page 1 (only the first few videos download).
-  - Marker is the very first card (single video downloads).
+  - Marker on page 1 (only the newer cards before it download).
+  - Marker is the very first card (the marker is found and zero videos
+    download).
   - Marker never found within the page cap → abort, 0 downloads, clear message.
   - Multiple cards match the string → stop at the **first (newest)** one.
   - A card's cover URL can't be cleanly derived → fall back to opening that
@@ -88,8 +88,8 @@ description: Clarify the problem space, gather requirements, and define success 
 **How will we know when we're done?**
 
 - Given a partial title that matches a card on page N at position P, the tool
-  downloads exactly: all cards on pages 1..N-1, plus cards 1..P on page N —
-  and no card older than the marker.
+  downloads exactly: all cards on pages 1..N-1, plus cards 1..P-1 on page N —
+  excluding the marker and every card older than it.
 - Matching is **case-insensitive substring** against the **full `[Author]
   Title`** card label.
 - When the string matches multiple cards, the **newest (first-encountered)**
@@ -138,6 +138,8 @@ description: Clarify the problem space, gather requirements, and define success 
 **What do we still need to clarify?**
 
 All Phase-1 material questions resolved:
+- Stop boundary → **exclusive**: the matching card is a sentinel and is not
+  downloaded. ✅
 - No-match behavior → **abort, download nothing**, report pages scanned
   (bounded by a page cap). ✅
 - Surface → **GUI control + standalone CLI**. ✅

@@ -288,21 +288,25 @@ async def test_scan_marker_on_page1_position3():
     render = _pages([
         ("a", "[X] Alpha"), ("b", "[Y] Bravo"),
         ("c", "[Z] Charlie"), ("d", "[W] Delta")])
+    dl = _downloader()
     with mock.patch("marker_range.render_page", render):
-        result = await _downloader().scan(_LISTING, "charlie", max_pages=50)
+        result = await dl.scan(_LISTING, "charlie", max_pages=50)
     assert result.matched
-    assert [c.title for c in result.to_download] == ["Alpha", "Bravo", "Charlie"]
+    assert [c.title for c in result.to_download] == ["Alpha", "Bravo"]
     assert result.marker.title == "Charlie"
     assert result.pages_scanned == 1
+    assert dl.progress["queued"] == 2
 
 
 async def test_scan_marker_is_first_card():
     render = _pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")])
+    dl = _downloader()
     with mock.patch("marker_range.render_page", render):
-        result = await _downloader().scan(_LISTING, "alpha", max_pages=50)
+        result = await dl.scan(_LISTING, "alpha", max_pages=50)
     assert result.matched
-    assert len(result.to_download) == 1
-    assert result.to_download[0].title == "Alpha"
+    assert result.to_download == []
+    assert result.marker.title == "Alpha"
+    assert dl.progress["queued"] == 0
 
 
 async def test_scan_marker_on_page3_spans_pages():
@@ -315,7 +319,7 @@ async def test_scan_marker_on_page3_spans_pages():
         result = await _downloader().scan(_LISTING, "echo", max_pages=50)
     assert result.matched
     assert [c.title for c in result.to_download] == [
-        "Alpha", "Bravo", "Charlie", "Delta", "Echo"]
+        "Alpha", "Bravo", "Charlie", "Delta"]
     assert result.pages_scanned == 3
 
 
@@ -432,28 +436,29 @@ async def test_download_calls_ytdlp_per_card_in_order_with_naming():
          mock.patch("marker_range.YtDlpDownloader", _StubDownloader):
         scan = await dl.scan(_LISTING, "bravo", max_pages=50)
         summary = await dl.download(scan)
-    # Alpha + Bravo downloaded (Charlie is after the marker, excluded)
+    # Alpha is newer than Bravo; Bravo is the marker and is excluded.
     urls = [c[0] for c in _StubDownloader.calls]
     assert urls == [
         _BASE + "av1_720p_a.mp4",
-        _BASE + "av1_720p_b.mp4",
     ]
+    assert _BASE + "av1_720p_b.mp4" not in urls
     # outtmpl carries the "Author - Title.mp4" name
     outtmpls = [os.path.basename(c[1]) for c in _StubDownloader.calls]
-    assert outtmpls == ["X - Alpha.mp4", "Y - Bravo.mp4"]
-    assert summary["completed"] == 2 and summary["failed"] == 0
+    assert outtmpls == ["X - Alpha.mp4"]
+    assert summary["completed"] == 1 and summary["failed"] == 0
 
 
 async def test_download_falls_back_to_detail_when_cover_not_derivable():
     _reset_stub()
     # a card whose img has no cover -> mp4_url empty -> detail fallback
-    html_card = (
+    html_cards = (
         '<div class="video-thumbnail"><a href="/video/nocover/">'
         '<img alt="[NC] NoCover" src="https://example-site.com/preloader.gif"></a></div>'
+        + _card_html("marker", "[M] Stop Here", "av1_720p_marker_cover.jpg")
     )
 
     async def render(url, **kwargs):
-        return _listing_page(html_card)
+        return _listing_page(html_cards)
 
     async def fake_detail(detail_url):
         return _BASE + "av1_720p_from_detail.mp4"
@@ -462,7 +467,7 @@ async def test_download_falls_back_to_detail_when_cover_not_derivable():
     with mock.patch("marker_range.render_page", render), \
          mock.patch("marker_range.YtDlpDownloader", _StubDownloader), \
          mock.patch.object(dl, "_resolve_detail_mp4", fake_detail):
-        scan = await dl.scan(_LISTING, "nocover", max_pages=1)
+        scan = await dl.scan(_LISTING, "stop here", max_pages=1)
         summary = await dl.download(scan)
     assert _StubDownloader.calls[0][0] == _BASE + "av1_720p_from_detail.mp4"
     assert summary["completed"] == 1
@@ -471,11 +476,12 @@ async def test_download_falls_back_to_detail_when_cover_not_derivable():
 async def test_download_continues_on_per_video_failure():
     fail_url = _BASE + "av1_720p_a.mp4"
     _reset_stub(fail_urls=[fail_url])
-    render = _pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")])
+    render = _pages([
+        ("a", "[X] Alpha"), ("b", "[Y] Bravo"), ("c", "[Z] Charlie")])
     dl = _run_downloader()
     with mock.patch("marker_range.render_page", render), \
          mock.patch("marker_range.YtDlpDownloader", _StubDownloader):
-        scan = await dl.scan(_LISTING, "bravo", max_pages=50)
+        scan = await dl.scan(_LISTING, "charlie", max_pages=50)
         summary = await dl.download(scan)
     assert summary["failed"] == 1 and summary["completed"] == 1
     assert len(_StubDownloader.calls) == 2   # did not abort after the failure
@@ -496,11 +502,12 @@ async def test_run_no_match_never_downloads():
 async def test_download_escapes_percent_in_title_for_ytdlp():
     # A title with '%' must not be interpreted as a yt-dlp output template field.
     _reset_stub()
-    render = _pages([("pure", "[Band] 100% Pure")])
+    render = _pages([
+        ("pure", "[Band] 100% Pure"), ("marker", "[M] Stop Here")])
     dl = _run_downloader()
     with mock.patch("marker_range.render_page", render), \
          mock.patch("marker_range.YtDlpDownloader", _StubDownloader):
-        scan = await dl.scan(_LISTING, "pure", max_pages=1)
+        scan = await dl.scan(_LISTING, "stop here", max_pages=1)
         await dl.download(scan)
     outtmpl = _StubDownloader.calls[0][1]
     # literal percent is escaped to %% so yt-dlp writes "100% Pure.mp4"
@@ -514,9 +521,11 @@ async def test_run_matches_then_downloads():
     dl = _run_downloader()
     with mock.patch("marker_range.render_page", render), \
          mock.patch("marker_range.YtDlpDownloader", _StubDownloader):
-        summary = await dl.run(_LISTING, "alpha")
+        summary = await dl.run(_LISTING, "bravo")
     assert summary["matched"] is True
     assert summary["completed"] == 1
+    assert [url for url, _ in _StubDownloader.calls] == [
+        _BASE + "av1_720p_a.mp4"]
 
 
 # --------------------------------------------------------------------------- #
@@ -542,8 +551,9 @@ async def test_cli_dry_run_prints_list_and_downloads_nothing():
     out = buf.getvalue()
     assert rc == 0
     assert "Marker matched" in out
-    assert "Alpha" in out and "Bravo" in out
-    assert "Charlie" not in out          # after the marker, excluded
+    assert "Alpha" in out
+    assert "Y - Bravo" not in out        # marker absent from download list
+    assert "Z - Charlie" not in out      # cards after marker also absent
     assert _StubDownloader.calls == []   # dry-run never downloads
 
 

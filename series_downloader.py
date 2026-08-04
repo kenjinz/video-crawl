@@ -1,7 +1,7 @@
 """CLI for marker-range download.
 
 Scan a category listing newest-first and download every video from page 1 up to
-and including the first card whose ``[Author] Title`` label contains the given
+but excluding the first card whose ``[Author] Title`` label contains the given
 substring, then stop. Fail-closed: if the marker isn't found within the page
 cap, nothing is downloaded.
 
@@ -65,10 +65,10 @@ async def _run(args) -> int:
 
 def main() -> int:
     p = argparse.ArgumentParser(
-        description="Download videos from page 1 up to a marker video (by partial title).")
+        description="Download videos newer than a marker video (by partial title).")
     p.add_argument("url", help="Category/listing URL (newest-first).")
     p.add_argument("--title", required=True,
-                   help="Partial title of the stop-marker video (case-insensitive).")
+                   help="Partial title of the excluded stop-marker video (case-insensitive).")
     p.add_argument("--max-pages", type=int, default=None,
                    help="Max listing pages to scan (default: config marker_scan_max_pages=50).")
     p.add_argument("--dry-run", action="store_true",

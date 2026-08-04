@@ -6,8 +6,22 @@ description: Technical implementation notes, patterns, and code guidelines
 
 # Implementation Guide
 
-> Feature: **marker-range-download** · Status: core + CLI shipped (TDD, 55 tests
-> green). GUI (T4.2) pending user gate.
+> **Regression update (2026-08-04):** exclusive-marker fix complete.
+> Root cause confirmed: `scan()` appended a card before checking
+> `label_matches()`, so the matched sentinel was always queued. The red
+> regression tests fail with exactly that one extra card.
+> The scan loop now checks the label before appending, preserving
+> `matched=True` and the marker metadata while keeping the marker out of
+> `to_download`. The three focused boundary tests pass.
+> Download/run/CLI fixtures now place a newer card before the marker and assert
+> that the marker is absent from the download list. GUI, CLI, and module copy
+> explicitly describe the matching video as excluded.
+> Final evidence: 46 feature tests and 118 repository tests pass;
+> `marker_range.py` coverage is 91%; lifecycle lint, Python compilation, diff
+> checks, and independent code review pass.
+
+> Feature: **marker-range-download** · Status: complete (TDD, 46 feature tests;
+> 118 repository tests green).
 
 ## Development Setup
 **How do we get started?**
@@ -38,9 +52,10 @@ description: Technical implementation notes, patterns, and code guidelines
   `alt` (crawl4ai extracts empty anchor text on this theme), so `extract_cards`
   reads the label from the nearest `<img>`, not the link text. Bare `/video/`
   index and category/author links are filtered by `_is_detail_link`.
-- **Scan/stop:** `scan()` renders pages 1..cap via `render_page`, appends cards
-  in DOM order, and returns at the first label match (inclusive). Terminates on
-  match / empty page / cap / stop-request.
+- **Scan/stop:** `scan()` renders pages 1..cap via `render_page`, checks each
+  label before appending, and returns at the first match. The marker is an
+  exclusive sentinel; only newer cards are queued. Terminates on match / empty
+  page / cap / stop-request.
 - **Download:** names files `Author - Title.mp4` by passing a per-video config
   copy with `outtmpl` into the reused `YtDlpDownloader`. Cover-less cards fall
   back to `_resolve_detail_mp4` (crawl4ai render + `derive_detail_fields`).

@@ -10,9 +10,8 @@ description: Break down work into actionable tasks and estimate timeline
 > Requirements / Design / Testing docs dated 2026-07-17.
 > Approach: TDD — write failing unit tests, then implement to green.
 
-> **Status (2026-07-17):** COMPLETE. 59 tests green. M1–M5 done — automated
-> suite + CLI dry-run + code review (3 findings fixed) + manual GUI test all
-> passed. Ready to commit.
+> **Status (2026-08-04):** COMPLETE. M1–M6 done. The title marker is an
+> exclusive sentinel; 46 feature tests and 118 repository tests pass.
 
 ## Milestones
 **What are the major checkpoints?**
@@ -28,6 +27,9 @@ description: Break down work into actionable tasks and estimate timeline
 - [x] **M5 — Verify & review:** 59 tests green; code review (3 findings fixed:
       transient-render truncation, `%`-in-title, dead code); manual GUI test
       passed against example-site.
+- [x] **M6 — Exclusive marker regression fix:** tests prove the matched title is
+      not queued or downloaded; implementation, user-facing copy, lifecycle
+      docs, and the full regression suite agree.
 
 ## Task Breakdown
 **What specific work needs to be done?**
@@ -71,6 +73,32 @@ description: Break down work into actionable tasks and estimate timeline
       "Download up to title" flow works end-to-end).
 - [x] **T5.3** `dev-implementation` check → `dev-testing` → `dev-review` done;
       3 review findings fixed, 1 limitation documented.
+
+### Phase 6: Exclusive marker regression fix (TDD)
+- [x] **T6.1 — Red:** update `tests/test_marker_range.py` scan expectations so
+      a page-1 position-3 match queues `['Alpha', 'Bravo']`, a first-card match
+      queues `[]`, and a page-3 match queues only cards before `Echo`. Run the
+      three scan tests and confirm they fail against the inclusive loop.
+      _Done: 3 failed with the marker as the sole extra queue item._
+- [x] **T6.2 — Green:** in `MarkerRangeDownloader.scan()`, call
+      `label_matches(card.label, query)` before `to_download.append(card)`.
+      Return `matched=True` with the marker card and the already-queued newer
+      cards; set `progress['queued']` to that exclusive queue length. Re-run the
+      scan tests and the complete marker-range test module. _Done: the three
+      boundary tests pass; the module identifies five planned consumer-fixture
+      updates for T6.3._
+- [x] **T6.3 — Consumer regression coverage:** update download, fallback,
+      failure, run, and CLI dry-run fixtures so each has at least one card newer
+      than its marker; assert the marker URL/title is absent while newer cards
+      remain in order. Update module/CLI/GUI wording and lifecycle docs from
+      inclusive to exclusive. _Done: 46 feature tests pass; Python compilation,
+      CLI help, and stale-inclusive text audit pass._
+- [x] **T6.4 — Verification and review:** run feature lint, the complete pytest
+      suite, targeted coverage, syntax compilation, and final diff review.
+      _Done: 118 tests pass; 46 feature tests pass; `marker_range.py` is at 91%
+      coverage; lint/compile/diff checks pass; regression and queued-progress
+      mutations fail before restoration and pass afterward; independent review
+      found no critical or important code issue after follow-up fixes._
 
 ## Dependencies
 **What needs to happen in what order?**

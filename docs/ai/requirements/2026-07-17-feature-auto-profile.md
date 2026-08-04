@@ -100,7 +100,7 @@ description: Clarify the problem space, gather requirements, and define success 
 - As the tool user, if the new page also has pagination, the tool follows it and
   downloads subsequent pages per the existing range controls.
 - As the tool user, if I give a **partial title**, the tool downloads newest
-  videos up to and including that title, then stops (existing marker-range).
+  videos newer than but excluding that title, then stops (existing marker-range).
 - As the tool user, if the tool **cannot confidently** derive video links for
   the pasted site, I want it to **download nothing** and tell me it could not
   understand the site — so a bad guess never mass-downloads wrong links.
