@@ -334,6 +334,17 @@ Notes:
   ViewTube/`/video-category/` layout; auto-derivation powers the normal
   "Start Download All" + pagination flow on new sites.
 
+### Remembered marker checkpoints
+
+After a **Download up to title** run finishes with every queued video
+successfully downloaded, the app saves the current top-left video's full
+**[Author] Title** label for that category URL. Selecting the same URL later
+automatically fills **Stop at title**, including after restarting the app.
+
+Checkpoints are stored per category in the local **config.json**. Failed,
+cancelled, skipped, or unmatched runs keep the previous checkpoint so the next
+run retries the same range.
+
 ---
 
 ## Troubleshooting
