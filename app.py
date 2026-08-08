@@ -20,10 +20,11 @@ from config import (
     load_config, save_config,
     auto_detect_adguard_extension_path, ensure_download_dir,
     add_url_to_history, remove_url_from_history,
+    get_marker_checkpoint, set_marker_checkpoint,
 )
 from browser import BrowserManager
 from orchestrator import DownloadOrchestrator
-from marker_range import MarkerRangeDownloader
+from marker_range import MarkerRangeDownloader, marker_run_is_complete
 
 
 class App:
@@ -72,6 +73,7 @@ class App:
             values=self.config.get("url_history", []),
         )
         self._url_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        self._bind_marker_checkpoint_events()
 
         # Remove the current URL from saved history.
         self._url_remove_btn = ttk.Button(
@@ -137,6 +139,16 @@ class App:
             marker_frame, text="⏬ Download up to title",
             command=self._start_marker_download)
         self._marker_btn.pack(side=tk.LEFT)
+
+        self._saved_checkpoint_var = tk.StringVar(
+            value="Saved checkpoint: none for this URL"
+        )
+        ttk.Label(
+            main_frame,
+            textvariable=self._saved_checkpoint_var,
+            font=("Segoe UI", 8),
+            foreground="gray",
+        ).pack(anchor=tk.W)
 
         ttk.Label(
             main_frame,
@@ -209,6 +221,48 @@ class App:
         """Update the URL combobox dropdown from the persisted history."""
         self._url_combo["values"] = self.config.get("url_history", [])
 
+    def _bind_marker_checkpoint_events(self):
+        """Load the URL-specific checkpoint after URL selection or entry."""
+        self._url_combo.bind(
+            "<<ComboboxSelected>>", self._load_marker_checkpoint
+        )
+        self._url_combo.bind("<FocusOut>", self._load_marker_checkpoint)
+
+    def _display_marker_checkpoint(self, label: str):
+        """Show a checkpoint in both the editable field and status line."""
+        self._marker_title_var.set(label)
+        self._saved_checkpoint_var.set(
+            f"Saved checkpoint: {label}"
+            if label else "Saved checkpoint: none for this URL"
+        )
+
+    def _load_marker_checkpoint(self, _event=None):
+        """Load the checkpoint associated with the current category URL."""
+        self._display_marker_checkpoint(
+            get_marker_checkpoint(self.config, self._url_var.get())
+        )
+
+    def _persist_marker_checkpoint(self, url: str, summary: dict) -> bool:
+        """Persist and display the checkpoint candidate from a completed run."""
+        if not marker_run_is_complete(summary):
+            return False
+        candidate = summary["checkpoint_candidate"]
+        updated = dict(self.config)
+        set_marker_checkpoint(updated, url, candidate)
+        try:
+            save_config(updated)
+        except (OSError, TypeError, ValueError) as exc:
+            self._log_message(
+                f"Downloads succeeded, but checkpoint could not be saved: {exc}"
+            )
+            return False
+        self.config = updated
+        self.root.after(
+            0, lambda: self._display_marker_checkpoint(candidate)
+        )
+        self._log_message(f"Saved checkpoint: {candidate}")
+        return True
+
     def _remove_current_url(self):
         """Remove the URL currently shown in the field from saved history."""
         url = self._url_var.get().strip()
@@ -218,6 +272,7 @@ class App:
         save_config(self.config)
         self._refresh_url_history()
         self._url_var.set("")
+        self._display_marker_checkpoint("")
 
     def _browse_path(self):
         """Open directory picker for download location."""
@@ -417,6 +472,7 @@ class App:
         self._marker_dl = MarkerRangeDownloader(self.config, self._log_message)
         try:
             summary = await self._marker_dl.run(url, title)
+            self._persist_marker_checkpoint(url, summary)
             if not summary.get("matched"):
                 self.root.after(0, lambda: self._progress_var.set(
                     f"Marker not found ({summary.get('pages_scanned', 0)} "

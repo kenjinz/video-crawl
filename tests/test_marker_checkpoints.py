@@ -1,8 +1,183 @@
 """Tests for durable per-category marker checkpoints."""
 
 import pytest
+from unittest import mock
 
 import config
+from app import App
+
+
+class FakeVar:
+    def __init__(self, value=''):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+
+
+class ImmediateRoot:
+    def after(self, _delay, callback):
+        callback()
+
+
+class FakeCombo:
+    def __init__(self):
+        self.bindings = {}
+        self.options = {}
+
+    def bind(self, event, callback):
+        self.bindings[event] = callback
+
+    def __setitem__(self, key, value):
+        self.options[key] = value
+
+
+def make_app(settings, url='https://example.com/video-category/a/'):
+    app = App.__new__(App)
+    app.config = settings
+    app.root = ImmediateRoot()
+    app._url_var = FakeVar(url)
+    app._marker_title_var = FakeVar('stale')
+    app._saved_checkpoint_var = FakeVar()
+    app._log_message = mock.Mock()
+    return app
+
+
+def test_load_checkpoint_fills_entry_and_status():
+    app = make_app({'marker_checkpoints': {
+        'https://example.com/video-category/a/': '[A] Alpha',
+    }})
+    app._load_marker_checkpoint()
+    assert app._marker_title_var.get() == '[A] Alpha'
+    assert app._saved_checkpoint_var.get() == 'Saved checkpoint: [A] Alpha'
+
+
+def test_checkpoint_loading_binds_url_selection_and_focus_out():
+    app = App.__new__(App)
+    app._url_combo = FakeCombo()
+    app._bind_marker_checkpoint_events()
+    assert set(app._url_combo.bindings) == {
+        '<<ComboboxSelected>>', '<FocusOut>',
+    }
+    assert all(
+        callback.__self__ is app
+        for callback in app._url_combo.bindings.values()
+    )
+
+
+def test_unknown_url_clears_cross_category_title():
+    app = make_app({'marker_checkpoints': {}})
+    app._load_marker_checkpoint()
+    assert app._marker_title_var.get() == ''
+    assert app._saved_checkpoint_var.get() == (
+        'Saved checkpoint: none for this URL')
+
+
+def test_removing_url_history_clears_display_but_keeps_checkpoint(monkeypatch):
+    url = 'https://example.com/video-category/a/'
+    app = make_app({
+        'url_history': [url],
+        'marker_checkpoints': {url: '[A] Alpha'},
+    }, url)
+    app._url_combo = FakeCombo()
+    monkeypatch.setattr('app.save_config', mock.Mock())
+
+    app._remove_current_url()
+
+    assert app.config['url_history'] == []
+    assert app.config['marker_checkpoints'][url] == '[A] Alpha'
+    assert app._url_var.get() == ''
+    assert app._marker_title_var.get() == ''
+    assert app._saved_checkpoint_var.get() == (
+        'Saved checkpoint: none for this URL')
+
+
+def complete_summary(**overrides):
+    summary = {
+        'matched': True,
+        'reason': 'matched',
+        'failed': 0,
+        'skipped': 0,
+        'completed': 1,
+        'total': 1,
+        'checkpoint_candidate': '[A] Alpha',
+    }
+    summary.update(overrides)
+    return summary
+
+
+def test_complete_run_persists_and_displays_candidate(monkeypatch):
+    app = make_app({'marker_checkpoints': {}})
+    save = mock.Mock()
+    monkeypatch.setattr('app.save_config', save)
+
+    assert app._persist_marker_checkpoint(
+        app._url_var.get(), complete_summary())
+    save.assert_called_once_with(app.config)
+    assert config.get_marker_checkpoint(
+        app.config, app._url_var.get()) == '[A] Alpha'
+    assert app._marker_title_var.get() == '[A] Alpha'
+    assert app._saved_checkpoint_var.get() == 'Saved checkpoint: [A] Alpha'
+
+
+def test_incomplete_run_does_not_replace_checkpoint(monkeypatch):
+    app = make_app({'marker_checkpoints': {
+        'https://example.com/video-category/a/': '[Old] Marker',
+    }})
+    save = mock.Mock()
+    monkeypatch.setattr('app.save_config', save)
+
+    assert not app._persist_marker_checkpoint(
+        app._url_var.get(), complete_summary(failed=1))
+    save.assert_not_called()
+    assert config.get_marker_checkpoint(
+        app.config, app._url_var.get()) == '[Old] Marker'
+
+
+def test_save_error_preserves_old_checkpoint_and_display(monkeypatch):
+    app = make_app({'marker_checkpoints': {
+        'https://example.com/video-category/a/': '[Old] Marker',
+    }})
+    app._display_marker_checkpoint('[Old] Marker')
+    monkeypatch.setattr(
+        'app.save_config', mock.Mock(side_effect=OSError('disk full')))
+
+    assert not app._persist_marker_checkpoint(
+        app._url_var.get(),
+        complete_summary(checkpoint_candidate='[New] Marker'),
+    )
+    assert config.get_marker_checkpoint(
+        app.config, app._url_var.get()) == '[Old] Marker'
+    assert app._marker_title_var.get() == '[Old] Marker'
+    assert app._saved_checkpoint_var.get() == (
+        'Saved checkpoint: [Old] Marker')
+    app._log_message.assert_called_once()
+    assert 'could not be saved' in app._log_message.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_marker_flow_attempts_checkpoint_persistence(monkeypatch):
+    app = make_app({'marker_checkpoints': {}})
+    app._status_var = FakeVar()
+    app._progress_var = FakeVar()
+    app._persist_marker_checkpoint = mock.Mock(return_value=True)
+    summary = complete_summary()
+
+    class FakeMarkerDownloader:
+        def __init__(self, _config, _log):
+            pass
+
+        async def run(self, _url, _title):
+            return summary
+
+    monkeypatch.setattr('app.MarkerRangeDownloader', FakeMarkerDownloader)
+    await app._async_marker(app._url_var.get(), '[Old] Marker')
+
+    app._persist_marker_checkpoint.assert_called_once_with(
+        app._url_var.get(), summary)
 
 
 @pytest.mark.parametrize(
