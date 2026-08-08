@@ -3,7 +3,9 @@
 import json
 import os
 import glob
+import re
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -15,6 +17,7 @@ _IDM_REMOVED_KEYS = {"idm_path", "idm_extension_path", "idm_selectors", "timeout
 URL_HISTORY_MAX = 10
 
 DEFAULT_CONFIG = {
+    'marker_checkpoints': {},
     "download_dir": "C:\\Downloads\\Videos",
     "url_history": [],
     "chrome_user_data_dir": "",
@@ -112,6 +115,47 @@ def _deep_merge(defaults: dict, overrides: dict) -> dict:
         else:
             result[key] = value
     return result
+
+
+def normalize_marker_checkpoint_url(url: str) -> str:
+    '''Return the stable category key used for marker checkpoints.'''
+    raw = (url or '').strip()
+    if not raw:
+        return ''
+    if '://' not in raw:
+        raw = 'https://' + raw
+
+    parsed = urlsplit(raw)
+    scheme = parsed.scheme.lower()
+    if scheme not in ('http', 'https') or not parsed.netloc:
+        return ''
+
+    path = re.sub(r'/page/\d+/?$', '', parsed.path, flags=re.IGNORECASE)
+    path = path.rstrip('/') + '/'
+    return urlunsplit((scheme, parsed.netloc.lower(), path, parsed.query, ''))
+
+
+def get_marker_checkpoint(config: dict, url: str) -> str:
+    '''Return the saved full card label for a category URL.'''
+    key = normalize_marker_checkpoint_url(url)
+    values = config.get('marker_checkpoints')
+    if not key or not isinstance(values, dict):
+        return ''
+    value = values.get(key, '')
+    return value if isinstance(value, str) else ''
+
+
+def set_marker_checkpoint(config: dict, url: str, label: str) -> str:
+    '''Store one full card label for a normalized category URL.'''
+    key = normalize_marker_checkpoint_url(url)
+    clean = (label or '').strip()
+    if not key or not clean:
+        return ''
+    current = config.get('marker_checkpoints')
+    values = dict(current) if isinstance(current, dict) else {}
+    values[key] = clean
+    config['marker_checkpoints'] = values
+    return key
 
 
 def get_site_profile(config: dict, url: str) -> dict:
