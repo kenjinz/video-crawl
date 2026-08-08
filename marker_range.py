@@ -112,6 +112,18 @@ def safe_filename(author: str, title: str, ext: str = "mp4") -> str:
 # Scan / stop orchestration
 # --------------------------------------------------------------------------- #
 
+def marker_run_is_complete(summary: dict) -> bool:
+    '''Return whether a marker run can safely advance its checkpoint.'''
+    return (
+        summary.get('matched') is True
+        and summary.get('reason') == 'matched'
+        and summary.get('failed') == 0
+        and summary.get('skipped') == 0
+        and summary.get('completed') == summary.get('total')
+        and bool(summary.get('checkpoint_candidate'))
+    )
+
+
 @dataclass
 class MarkerScanResult:
     """Outcome of scanning listing pages for the marker."""
@@ -122,6 +134,14 @@ class MarkerScanResult:
     pages_scanned: int = 0
     reason: str = ""       # "matched" | "not_found" | "empty_page" |
                            # "cap_reached" | "stopped"
+
+
+    @property
+    def first_card(self):
+        '''Return the newest card represented by a matched scan.'''
+        if self.to_download:
+            return self.to_download[0]
+        return self.marker
 
 
 class MarkerRangeDownloader:
@@ -289,12 +309,13 @@ class MarkerRangeDownloader:
                 f"{scan.pages_scanned} page(s) — downloading nothing.")
             return {"matched": False, "completed": 0, "failed": 0,
                     "skipped": 0, "total": 0, "pages_scanned": scan.pages_scanned,
-                    "reason": scan.reason}
+                    "reason": scan.reason, "checkpoint_candidate": ""}
 
         self.log(
             f"Marker matched: '{scan.marker.label}'. "
             f"Downloading {len(scan.to_download)} video(s).")
         summary = await self.download(scan)
+        summary['checkpoint_candidate'] = scan.first_card.label
         summary["pages_scanned"] = scan.pages_scanned
         summary["reason"] = scan.reason
         return summary

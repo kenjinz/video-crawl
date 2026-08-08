@@ -16,6 +16,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest  # noqa: E402
+import marker_range  # noqa: E402
 
 from marker_range import (  # noqa: E402
     normalize,
@@ -31,6 +32,33 @@ _BASE = "https://example-site.com/wp-content/uploads/2021/01/"
 # --------------------------------------------------------------------------- #
 # split_label
 # --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize(
+    ('overrides', 'expected'),
+    [
+        ({}, True),
+        ({'total': 0, 'completed': 0}, True),
+        ({'failed': 1}, False),
+        ({'skipped': 1}, False),
+        ({'matched': False}, False),
+        ({'reason': 'cap_reached'}, False),
+        ({'completed': 1, 'total': 2}, False),
+        ({'checkpoint_candidate': ''}, False),
+    ],
+)
+def test_marker_run_complete_gate(overrides, expected):
+    summary = {
+        'matched': True,
+        'reason': 'matched',
+        'failed': 0,
+        'skipped': 0,
+        'completed': 2,
+        'total': 2,
+        'checkpoint_candidate': '[A] Alpha',
+    }
+    summary.update(overrides)
+    assert marker_range.marker_run_is_complete(summary) is expected
+
 
 def test_split_label_extracts_author_and_title():
     assert split_label("[Crimson Rhythm] Porcelain Smile") == (
@@ -323,6 +351,17 @@ async def test_scan_marker_on_page3_spans_pages():
     assert result.pages_scanned == 3
 
 
+async def test_scan_captures_page_one_first_card():
+    render = _pages(
+        [('a', '[A] Alpha'), ('b', '[B] Bravo')],
+        [('c', '[C] Charlie')],
+    )
+    with mock.patch('marker_range.render_page', render):
+        result = await _downloader().scan(
+            _LISTING, 'charlie', max_pages=2)
+    assert result.first_card.label == '[A] Alpha'
+
+
 async def test_scan_no_match_within_cap_downloads_nothing():
     render = _pages([("a", "[X] Alpha")], [("b", "[Y] Bravo")])
     with mock.patch("marker_range.render_page", render):
@@ -487,6 +526,14 @@ async def test_download_continues_on_per_video_failure():
     assert len(_StubDownloader.calls) == 2   # did not abort after the failure
 
 
+async def test_unmatched_run_reports_no_checkpoint_candidate():
+    render = _pages([('a', '[X] Alpha')])
+    dl = _run_downloader()
+    with mock.patch('marker_range.render_page', render):
+        summary = await dl.run(_LISTING, 'missing', max_pages=1)
+    assert summary['checkpoint_candidate'] == ''
+
+
 async def test_run_no_match_never_downloads():
     _reset_stub()
     render = _pages([("a", "[X] Alpha")])   # page 2 auto-empty
@@ -513,6 +560,18 @@ async def test_download_escapes_percent_in_title_for_ytdlp():
     # literal percent is escaped to %% so yt-dlp writes "100% Pure.mp4"
     assert "100%% Pure.mp4" in outtmpl
     assert "%(" not in outtmpl.replace("%%", "")   # no stray template field
+
+
+async def test_run_reports_full_first_label_as_checkpoint_candidate():
+    _reset_stub()
+    render = _pages([('a', '[X] Alpha'), ('b', '[Y] Bravo')])
+    dl = _run_downloader()
+    with (
+        mock.patch('marker_range.render_page', render),
+        mock.patch('marker_range.YtDlpDownloader', _StubDownloader),
+    ):
+        summary = await dl.run(_LISTING, 'bravo')
+    assert summary['checkpoint_candidate'] == '[X] Alpha'
 
 
 async def test_run_matches_then_downloads():
