@@ -242,3 +242,21 @@ def test_valid_checkpoint_replaces_malformed_mapping():
     assert settings['marker_checkpoints'] == {
         'https://example.com/video-category/a/': '[A] Alpha',
     }
+
+
+def test_checkpoint_survives_config_file_round_trip(tmp_path, monkeypatch):
+    config_path = tmp_path / 'config.json'
+    monkeypatch.setattr(config, 'CONFIG_FILE', str(config_path))
+    settings = dict(config.DEFAULT_CONFIG)
+    config.set_marker_checkpoint(
+        settings,
+        'https://example.com/video-category/a',
+        '[作者] Café Alpha',
+    )
+
+    config.save_config(settings)
+    reloaded = config.load_config()
+
+    assert config.get_marker_checkpoint(
+        reloaded, 'https://example.com/video-category/a/'
+    ) == '[作者] Café Alpha'
