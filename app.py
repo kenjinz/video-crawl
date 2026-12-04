@@ -20,7 +20,7 @@ from config import (
     load_config, save_config,
     auto_detect_adguard_extension_path, ensure_download_dir,
     add_url_to_history, remove_url_from_history,
-    get_marker_checkpoint, set_marker_checkpoint,
+    get_marker_checkpoint, normalize_marker_checkpoint_url, set_marker_checkpoint,
 )
 from browser import BrowserManager
 from orchestrator import DownloadOrchestrator
@@ -243,23 +243,24 @@ class App:
         )
 
     def _persist_marker_checkpoint(self, url: str, summary: dict) -> bool:
-        """Persist and display the checkpoint candidate from a completed run."""
+        """Save the run's checkpoint using the active configuration on the Tk thread."""
         if not marker_run_is_complete(summary):
             return False
         candidate = summary["checkpoint_candidate"]
         updated = dict(self.config)
-        set_marker_checkpoint(updated, url, candidate)
+        key = set_marker_checkpoint(updated, url, candidate)
+        if not key:
+            return False
         try:
             save_config(updated)
         except (OSError, TypeError, ValueError) as exc:
             self._log_message(
-                f"Downloads succeeded, but checkpoint could not be saved: {exc}"
+                f"Marker checkpoint could not be saved: {exc}"
             )
             return False
         self.config = updated
-        self.root.after(
-            0, lambda: self._display_marker_checkpoint(candidate)
-        )
+        if normalize_marker_checkpoint_url(self._url_var.get()) == key:
+            self._display_marker_checkpoint(get_marker_checkpoint(updated, url))
         self._log_message(f"Saved checkpoint: {candidate}")
         return True
 
@@ -472,17 +473,34 @@ class App:
         self._marker_dl = MarkerRangeDownloader(self.config, self._log_message)
         try:
             summary = await self._marker_dl.run(url, title)
-            self._persist_marker_checkpoint(url, summary)
-            if not summary.get("matched"):
-                self.root.after(0, lambda: self._progress_var.set(
-                    f"Marker not found ({summary.get('pages_scanned', 0)} "
-                    f"pages scanned) — nothing downloaded"))
-            else:
-                self.root.after(0, lambda: self._progress_var.set(
-                    f"Done: {summary['completed']} downloaded, "
-                    f"{summary['failed']} failed, {summary['skipped']} skipped"))
+            self.root.after(0, lambda: self._show_marker_result(url, summary))
         finally:
             self._marker_dl = None
+
+    def _show_marker_result(self, url: str, summary: dict):
+        """Save the checkpoint and report the result on the Tk thread."""
+        saved = self._persist_marker_checkpoint(url, summary)
+        if summary.get("reason") == "stopped" or summary.get("matched"):
+            status = "Stopped" if summary.get("reason") == "stopped" else "Done"
+            self._progress_var.set(
+                f"{status}: {summary['completed']} downloaded, "
+                f"{summary['failed']} failed, {summary['skipped']} skipped")
+        else:
+            self._progress_var.set(
+                f"Marker not found ({summary.get('pages_scanned', 0)} "
+                f"pages scanned) — nothing downloaded")
+
+        failures = summary.get("failures", [])
+        if failures:
+            details = "\n".join(
+                f"{failure['title']} — {failure['reason']}" for failure in failures)
+            message = f"These videos failed after five retries.\n\n{details}"
+            if saved:
+                message += (
+                    "\n\nFailed videos older than the saved checkpoint may "
+                    "fall outside the next download range.")
+            message += "\n\nSee the log for details."
+            messagebox.showwarning("Video downloads failed", message, parent=self.root)
 
     def _stop_download(self):
         """Request stop of the download process (either mode)."""

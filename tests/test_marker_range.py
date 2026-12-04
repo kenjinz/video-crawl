@@ -39,9 +39,12 @@ _BASE = "https://example-site.com/wp-content/uploads/2021/01/"
         ({}, True),
         ({'total': 0, 'completed': 0}, True),
         ({'failed': 1}, False),
+        ({'completed': 1, 'failed': 1}, True),
+        ({'completed': 0, 'failed': 2, 'checkpoint_candidate': ''}, False),
         ({'skipped': 1}, False),
         ({'matched': False}, False),
         ({'reason': 'cap_reached'}, False),
+        ({'reason': 'stopped'}, False),
         ({'completed': 1, 'total': 2}, False),
         ({'checkpoint_candidate': ''}, False),
     ],
@@ -445,6 +448,11 @@ def test_default_config_has_marker_scan_max_pages():
 # download() / run()  integration (stubbed YtDlpDownloader)
 # --------------------------------------------------------------------------- #
 
+@pytest.fixture
+def no_retry_delay(monkeypatch):
+    monkeypatch.setattr(marker_range.asyncio, "sleep", mock.AsyncMock())
+
+
 class _StubDownloader:
     """Records download() calls; returns success unless url in fail_urls."""
 
@@ -512,7 +520,7 @@ async def test_download_falls_back_to_detail_when_cover_not_derivable():
     assert summary["completed"] == 1
 
 
-async def test_download_continues_on_per_video_failure():
+async def test_download_continues_on_per_video_failure(no_retry_delay):
     fail_url = _BASE + "av1_720p_a.mp4"
     _reset_stub(fail_urls=[fail_url])
     render = _pages([
@@ -522,8 +530,122 @@ async def test_download_continues_on_per_video_failure():
          mock.patch("marker_range.YtDlpDownloader", _StubDownloader):
         scan = await dl.scan(_LISTING, "charlie", max_pages=50)
         summary = await dl.download(scan)
-    assert summary["failed"] == 1 and summary["completed"] == 1
-    assert len(_StubDownloader.calls) == 2   # did not abort after the failure
+    assert [url for url, _ in _StubDownloader.calls] == (
+        [fail_url] * 6 + [_BASE + "av1_720p_b.mp4"])
+    assert (summary["completed"], summary["failed"], summary["skipped"],
+            summary["total"]) == (1, 1, 0, 2)
+    (failure,) = summary["failures"]
+    assert failure["title"] == "[X] Alpha"
+    assert failure["url"] == "https://example-site.com/video/a/"
+    assert "download" in failure["reason"].lower()
+    assert dl.progress["failed"] == dl.progress["completed"] == 1
+
+
+@pytest.mark.parametrize("unresolved_attempts", [5, 6])
+async def test_run_retries_missing_url_and_continues(unresolved_attempts, no_retry_delay):
+    _reset_stub()
+    html = (
+        _card_html("a", "[X] Alpha", "preloader.gif")
+        + _card_html("b", "[Y] Bravo", "av1_720p_b_cover.jpg")
+        + _card_html("c", "[Z] Charlie", "av1_720p_c_cover.jpg")
+    )
+
+    async def render(url, **kwargs):
+        return _listing_page(html)
+
+    detail_url = "https://example-site.com/video/a/"
+    recovered_url = _BASE + "av1_720p_from_detail.mp4"
+    resolve = mock.AsyncMock(side_effect=[""] * unresolved_attempts + [recovered_url])
+    dl = _run_downloader()
+    with mock.patch("marker_range.render_page", render), \
+         mock.patch("marker_range.YtDlpDownloader", _StubDownloader), \
+         mock.patch.object(dl, "_resolve_detail_mp4", resolve):
+        summary = await dl.run(_LISTING, "charlie", max_pages=1)
+
+    assert resolve.await_args_list == [mock.call(detail_url)] * 6
+    calls = [url for url, _ in _StubDownloader.calls]
+    if unresolved_attempts == 5:
+        assert calls == [recovered_url, _BASE + "av1_720p_b.mp4"]
+        assert (summary["completed"], summary["failed"]) == (2, 0)
+        assert summary["failures"] == []
+        assert summary["checkpoint_candidate"] == "[X] Alpha"
+    else:
+        assert calls == [_BASE + "av1_720p_b.mp4"]
+        assert (summary["completed"], summary["failed"]) == (1, 1)
+        (failure,) = summary["failures"]
+        assert failure["title"] == "[X] Alpha"
+        assert failure["url"] == detail_url
+        assert "url" in failure["reason"].lower()
+        assert summary["checkpoint_candidate"] == "[Y] Bravo"
+    assert summary["total"] == 2
+    assert summary["skipped"] == 0
+    assert dl.progress["completed"] == summary["completed"]
+    assert dl.progress["failed"] == summary["failed"]
+    assert marker_range.marker_run_is_complete(summary)
+
+
+async def test_run_retries_false_download_result_until_success(no_retry_delay):
+    render = _pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")])
+    download = mock.AsyncMock(side_effect=[False] * 5 + [True])
+    dl = _run_downloader()
+    with mock.patch("marker_range.render_page", render), \
+         mock.patch("marker_range.YtDlpDownloader",
+                    return_value=mock.Mock(download=download)):
+        summary = await dl.run(_LISTING, "bravo")
+
+    assert download.await_args_list == [mock.call(_BASE + "av1_720p_a.mp4")] * 6
+    assert (summary["completed"], summary["failed"], summary["skipped"],
+            summary["total"]) == (1, 0, 0, 1)
+    assert summary["failures"] == []
+    assert summary["checkpoint_candidate"] == "[X] Alpha"
+
+
+async def test_run_with_all_downloads_failed_has_no_checkpoint_candidate(no_retry_delay):
+    fail_url = _BASE + "av1_720p_a.mp4"
+    _reset_stub(fail_urls=[fail_url])
+    render = _pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")])
+    with mock.patch("marker_range.render_page", render), \
+         mock.patch("marker_range.YtDlpDownloader", _StubDownloader):
+        summary = await _run_downloader().run(_LISTING, "bravo")
+
+    assert [url for url, _ in _StubDownloader.calls] == [fail_url] * 6
+    assert (summary["completed"], summary["failed"], summary["skipped"],
+            summary["total"]) == (0, 1, 0, 1)
+    assert summary["checkpoint_candidate"] == ""
+    assert not marker_range.marker_run_is_complete(summary)
+
+
+async def test_run_stopped_after_match_cannot_advance_even_if_last_download_succeeds():
+    render = _pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")])
+    dl = _run_downloader()
+
+    async def stop_during_download(url):
+        dl.request_stop()
+        return True
+
+    with mock.patch("marker_range.render_page", render), \
+         mock.patch("marker_range.YtDlpDownloader",
+                    return_value=mock.Mock(download=stop_during_download)):
+        summary = await dl.run(_LISTING, "bravo")
+
+    assert summary["matched"] is True
+    assert summary["reason"] == "stopped"
+    assert not marker_range.marker_run_is_complete(summary)
+
+
+async def test_run_with_marker_first_uses_full_marker_label_as_candidate():
+    _reset_stub()
+    render = _pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")])
+    with mock.patch("marker_range.render_page", render), \
+         mock.patch("marker_range.YtDlpDownloader", _StubDownloader):
+        summary = await _run_downloader().run(_LISTING, "alpha")
+
+    assert _StubDownloader.calls == []
+    assert (summary["completed"], summary["failed"], summary["skipped"],
+            summary["total"]) == (0, 0, 0, 0)
+    assert summary["failures"] == []
+    assert summary["checkpoint_candidate"] == "[X] Alpha"
+    assert marker_range.marker_run_is_complete(summary)
 
 
 async def test_unmatched_run_reports_no_checkpoint_candidate():
@@ -532,6 +654,7 @@ async def test_unmatched_run_reports_no_checkpoint_candidate():
     with mock.patch('marker_range.render_page', render):
         summary = await dl.run(_LISTING, 'missing', max_pages=1)
     assert summary['checkpoint_candidate'] == ''
+    assert summary['failures'] == []
 
 
 async def test_run_no_match_never_downloads():
@@ -566,10 +689,8 @@ async def test_run_reports_full_first_label_as_checkpoint_candidate():
     _reset_stub()
     render = _pages([('a', '[X] Alpha'), ('b', '[Y] Bravo')])
     dl = _run_downloader()
-    with (
-        mock.patch('marker_range.render_page', render),
-        mock.patch('marker_range.YtDlpDownloader', _StubDownloader),
-    ):
+    with mock.patch('marker_range.render_page', render), \
+         mock.patch('marker_range.YtDlpDownloader', _StubDownloader):
         summary = await dl.run(_LISTING, 'bravo')
     assert summary['checkpoint_candidate'] == '[X] Alpha'
 

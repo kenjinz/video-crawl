@@ -1,7 +1,10 @@
 """Tests for durable per-category marker checkpoints."""
 
-import pytest
+import asyncio
+from threading import get_ident
 from unittest import mock
+
+import pytest
 
 import config
 from app import App
@@ -100,6 +103,7 @@ def complete_summary(**overrides):
         'matched': True,
         'reason': 'matched',
         'failed': 0,
+        'failures': [],
         'skipped': 0,
         'completed': 1,
         'total': 1,
@@ -123,7 +127,12 @@ def test_complete_run_persists_and_displays_candidate(monkeypatch):
     assert app._saved_checkpoint_var.get() == 'Saved checkpoint: [A] Alpha'
 
 
-def test_incomplete_run_does_not_replace_checkpoint(monkeypatch):
+@pytest.mark.parametrize('overrides', [
+    {'failed': 1},
+    {'completed': 0, 'failed': 1, 'checkpoint_candidate': ''},
+    {'reason': 'stopped'},
+])
+def test_unsafe_run_does_not_replace_checkpoint(monkeypatch, overrides):
     app = make_app({'marker_checkpoints': {
         'https://example.com/video-category/a/': '[Old] Marker',
     }})
@@ -131,7 +140,7 @@ def test_incomplete_run_does_not_replace_checkpoint(monkeypatch):
     monkeypatch.setattr('app.save_config', save)
 
     assert not app._persist_marker_checkpoint(
-        app._url_var.get(), complete_summary(failed=1))
+        app._url_var.get(), complete_summary(**overrides))
     save.assert_not_called()
     assert config.get_marker_checkpoint(
         app.config, app._url_var.get()) == '[Old] Marker'
@@ -178,6 +187,45 @@ async def test_marker_flow_attempts_checkpoint_persistence(monkeypatch):
 
     app._persist_marker_checkpoint.assert_called_once_with(
         app._url_var.get(), summary)
+
+
+@pytest.mark.asyncio
+async def test_marker_flow_schedules_failure_warning_on_main_thread(monkeypatch):
+    app = make_app({'marker_checkpoints': {}})
+    app._status_var = FakeVar()
+    app._progress_var = FakeVar()
+    app._persist_marker_checkpoint = mock.Mock(return_value=True)
+    callbacks = []
+    app.root.after = lambda _delay, callback: callbacks.append(callback)
+    failure = {
+        'title': '[B] Bravo',
+        'reason': 'Could not resolve a video URL',
+        'url': 'https://example.com/video/bravo/',
+    }
+    summary = complete_summary(total=2, failed=1, failures=[failure])
+    downloader = mock.Mock(run=mock.AsyncMock(return_value=summary))
+    monkeypatch.setattr('app.MarkerRangeDownloader', mock.Mock(return_value=downloader))
+    warnings = []
+
+    def showwarning(title, message, **kwargs):
+        warnings.append((get_ident(), message))
+
+    monkeypatch.setattr('app.messagebox.showwarning', showwarning)
+    main_thread = get_ident()
+
+    def run_marker_worker():
+        assert get_ident() != main_thread
+        asyncio.run(app._async_marker(app._url_var.get(), '[Old] Marker'))
+
+    await asyncio.to_thread(run_marker_worker)
+    assert warnings == []
+    for callback in callbacks:
+        callback()
+
+    ((warning_thread, message),) = warnings
+    assert warning_thread == main_thread
+    assert failure['title'] in message
+    assert failure['reason'] in message
 
 
 @pytest.mark.parametrize(
@@ -260,3 +308,25 @@ def test_checkpoint_survives_config_file_round_trip(tmp_path, monkeypatch):
     assert config.get_marker_checkpoint(
         reloaded, 'https://example.com/video-category/a/'
     ) == '[作者] Café Alpha'
+
+
+def test_partial_checkpoint_is_saved_and_restored_on_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'CONFIG_FILE', str(tmp_path / 'config.json'))
+    url = 'https://example.com/video-category/a/'
+    settings = dict(config.DEFAULT_CONFIG, marker_checkpoints={url: '[Old] Marker'})
+    config.save_config(settings)
+    app = make_app(config.load_config(), url)
+    summary = complete_summary(
+        total=2, failed=1, checkpoint_candidate='[B] Bravo',
+        failures=[{
+            'title': '[A] Alpha',
+            'reason': 'Download failed',
+            'url': 'https://example.com/video/alpha/',
+        }],
+    )
+
+    assert app._persist_marker_checkpoint(url, summary)
+    restarted_app = make_app(config.load_config(), url)
+    restarted_app._load_marker_checkpoint()
+    assert restarted_app._marker_title_var.get() == '[B] Bravo'
+    assert restarted_app._saved_checkpoint_var.get() == 'Saved checkpoint: [B] Bravo'

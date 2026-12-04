@@ -18,6 +18,8 @@ from analyzer.crawl import render_page
 from config import get_site_profile
 from downloader import YtDlpDownloader
 
+_MAX_VIDEO_ATTEMPTS = 6
+
 # --------------------------------------------------------------------------- #
 # Pure helpers (no I/O)
 # --------------------------------------------------------------------------- #
@@ -114,12 +116,15 @@ def safe_filename(author: str, title: str, ext: str = "mp4") -> str:
 
 def marker_run_is_complete(summary: dict) -> bool:
     '''Return whether a marker run can safely advance its checkpoint.'''
+    total = summary.get('total')
+    completed = summary.get('completed', 0)
+    failed = summary.get('failed', 0)
     return (
         summary.get('matched') is True
         and summary.get('reason') == 'matched'
-        and summary.get('failed') == 0
         and summary.get('skipped') == 0
-        and summary.get('completed') == summary.get('total')
+        and total == completed + failed
+        and (total == 0 or completed > 0)
         and bool(summary.get('checkpoint_candidate'))
     )
 
@@ -200,10 +205,12 @@ class MarkerRangeDownloader:
             # Render with one retry. A transient failure must NOT be mistaken for
             # the end of the catalog (which would silently truncate the range).
             page = await render_page(url)
-            if not page.success:
+            pages_scanned += 1
+            if not page.success and not self._stop_requested:
                 self.log(f"[scan] page {n} render failed ({page.error}); retrying...")
                 page = await render_page(url)
-            pages_scanned += 1
+            if self._stop_requested:
+                return MarkerScanResult(False, None, [], pages_scanned, "stopped")
 
             if not page.success:
                 self.log(f"[scan] page {n} failed to render twice — aborting "
@@ -237,39 +244,55 @@ class MarkerRangeDownloader:
         """Fallback: render a detail page and return its direct ``.mp4`` URL.
 
         Used when a card's cover image is not derivable. Returns ``""`` if no
-        direct link is found (the video is then skipped/failed).
+        direct link is found.
         """
         from analyzer.derive import derive_detail_fields
         page = await render_page(detail_url)
         if not page.success:
+            self.log(f"[dl] Detail page render failed for {detail_url}: {page.error}")
             return ""
         fields = derive_detail_fields(page)
         return fields.get("direct_mp4_example", "") or ""
+
+    async def _attempt_video(self, card, downloader: YtDlpDownloader) -> str:
+        """Return a failure reason, or an empty string on success."""
+        mp4_url = card.mp4_url
+        if not mp4_url:
+            try:
+                mp4_url = await self._resolve_detail_mp4(card.detail_url)
+            except Exception as exc:
+                self.log(f"[dl] Resolution error for {card.detail_url}: {exc}")
+            if not mp4_url:
+                return "Could not resolve a video URL"
+
+        if self._stop_requested:
+            return "Stopped"
+        try:
+            if await downloader.download(mp4_url):
+                return ""
+        except Exception as exc:
+            self.log(f"[dl] Download error for {card.detail_url}: {exc}")
+        return "Download failed"
 
     async def download(self, result: MarkerScanResult) -> dict:
         """Download every card in ``result.to_download`` via yt-dlp.
 
         Names each file ``Author - Title.mp4`` in ``download_dir``. Cards whose
-        cover wasn't derivable fall back to the detail page. Per-video failures
-        are counted and skipped — the run continues. Honors ``request_stop``.
+        cover wasn't derivable fall back to the detail page. Each video gets
+        up to five retries before the run moves on. Honors ``request_stop``.
         """
+        cards = result.to_download if result.matched else []
         summary = {"matched": result.matched, "completed": 0,
-                   "failed": 0, "skipped": 0, "total": len(result.to_download)}
+                   "failed": 0, "failures": [], "skipped": 0, "total": len(cards),
+                   "checkpoint_candidate": "", "pages_scanned": result.pages_scanned,
+                   "reason": result.reason}
+        if result.matched and not cards:
+            summary["checkpoint_candidate"] = result.marker.label
         download_dir = self.config.get("download_dir", "")
 
-        for card in result.to_download:
+        for card in cards:
             if self._stop_requested:
-                summary["skipped"] += 1
-                continue
-
-            mp4_url = card.mp4_url
-            if not mp4_url:
-                self.log(f"[dl] no cover mp4 for {card.detail_url} — trying detail page")
-                mp4_url = await self._resolve_detail_mp4(card.detail_url)
-            if not mp4_url:
-                self.log(f"[dl] FAILED to resolve a URL for {card.detail_url}")
-                summary["failed"] += 1
-                continue
+                break
 
             filename = safe_filename(card.author, card.title)
             # Escape '%' so yt-dlp treats the literal name, not a template field
@@ -283,14 +306,33 @@ class MarkerRangeDownloader:
             downloader = YtDlpDownloader(per_video_cfg, self.log)
 
             self.log(f"[dl] {card.position}. {filename}")
-            ok = await downloader.download(mp4_url)
-            if ok:
-                summary["completed"] += 1
-                self._progress["completed"] = summary["completed"]
+            for attempt in range(1, _MAX_VIDEO_ATTEMPTS + 1):
+                if self._stop_requested:
+                    break
+                reason = await self._attempt_video(card, downloader)
+                if not reason:
+                    if summary["completed"] == 0:
+                        summary["checkpoint_candidate"] = card.label
+                    summary["completed"] += 1
+                    self._progress["completed"] = summary["completed"]
+                    break
+                if self._stop_requested:
+                    break
+                if attempt < _MAX_VIDEO_ATTEMPTS:
+                    self.log(f"[dl] {card.label}: {reason} (attempt {attempt}/"
+                             f"{_MAX_VIDEO_ATTEMPTS}); retrying")
             else:
+                summary["failures"].append({
+                    "title": card.label, "reason": reason, "url": card.detail_url,
+                })
+                self.log(f"[dl] FAILED after {_MAX_VIDEO_ATTEMPTS} attempts: "
+                         f"{card.label} — {reason} ({card.detail_url})")
                 summary["failed"] += 1
                 self._progress["failed"] = summary["failed"]
 
+        if self._stop_requested:
+            summary["reason"] = "stopped"
+            summary["skipped"] = summary["total"] - summary["completed"] - summary["failed"]
         return summary
 
     async def run(self, category_url: str, query: str,
@@ -301,21 +343,13 @@ class MarkerRangeDownloader:
         like ``DownloadOrchestrator.run()`` so the GUI can consume it uniformly.
         Fail-closed: no match → nothing is downloaded.
         """
-        self._stop_requested = False
         scan = await self.scan(category_url, query, max_pages)
-        if not scan.matched:
+        if scan.matched:
+            self.log(
+                f"Marker matched: '{scan.marker.label}'. "
+                f"Downloading {len(scan.to_download)} video(s).")
+        elif scan.reason != "stopped":
             self.log(
                 f"Marker '{query}' not found after scanning "
                 f"{scan.pages_scanned} page(s) — downloading nothing.")
-            return {"matched": False, "completed": 0, "failed": 0,
-                    "skipped": 0, "total": 0, "pages_scanned": scan.pages_scanned,
-                    "reason": scan.reason, "checkpoint_candidate": ""}
-
-        self.log(
-            f"Marker matched: '{scan.marker.label}'. "
-            f"Downloading {len(scan.to_download)} video(s).")
-        summary = await self.download(scan)
-        summary['checkpoint_candidate'] = scan.first_card.label
-        summary["pages_scanned"] = scan.pages_scanned
-        summary["reason"] = scan.reason
-        return summary
+        return await self.download(scan)

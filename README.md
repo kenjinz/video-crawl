@@ -336,14 +336,21 @@ Notes:
 
 ### Remembered marker checkpoints
 
-After a **Download up to title** run finishes with every queued video
-successfully downloaded, the app saves the current top-left video's full
-**[Author] Title** label for that category URL. Selecting the same URL later
-automatically fills **Stop at title**, including after restarting the app.
+**Download up to title** makes one initial attempt and up to five retries per
+video if it cannot find a video URL or the download fails. The run continues
+with the other videos after a failure. The app lists exhausted failures by
+title and reason in a warning, with the detail-page URLs in the log.
 
-Checkpoints are stored per category in the local **config.json**. Failed,
-cancelled, skipped, or unmatched runs keep the previous checkpoint so the next
-run retries the same range.
+When the marker is found and every queued video has either downloaded or
+exhausted its retries, the app saves the newest successful video's full
+**[Author] Title** label. A matched run with no new videos saves the matched
+marker's full label. If every queued video fails, the run is stopped, a video
+is skipped, or the marker is unmatched, the previous checkpoint is retained.
+
+Checkpoints are stored per category in the local **config.json**. Selecting the
+same URL later automatically fills **Stop at title**, including after restarting
+the app. Failed videos older than the saved checkpoint can fall outside the
+next run's range.
 
 ---
 
