@@ -50,6 +50,9 @@ memory/memory.db
 .vscode/
 .idea/
 
+# Orca run progress notes (rules/orca-feature-workflow.md) — never committed
+.orca-progress/
+
 # Machine-local Claude Code settings (permission allowlist, local exe paths)
 .claude/settings.local.json
 
