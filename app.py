@@ -8,6 +8,7 @@
 import bootstrap
 bootstrap.set_browser_env()
 
+import re
 import sys
 import asyncio
 import threading
@@ -25,6 +26,48 @@ from config import (
 from browser import BrowserManager
 from orchestrator import DownloadOrchestrator
 from marker_range import MarkerRangeDownloader, marker_run_is_complete
+import gui_theme
+
+# Logged lines that start with one of these report a failure the user must see.
+# Matching is anchored, so a video title that contains "ERROR" never matches.
+_PROBLEM_PREFIXES = (
+    "ERROR: ",
+    "ERROR launching browser: ",
+    "Marker checkpoint could not be saved: ",
+    "[dl] FAILED after ",
+)
+# Width of the wrapping hint. It fits the narrowest panel at the 700-px minimum.
+_HINT_WIDTH = 300
+
+
+# The one log line that says a marker run has found its title and starts
+# downloading. It must match completely, so a video title can't imitate it.
+# DOTALL: a title may contain a newline, and the message is one queue item.
+_MARKER_DOWNLOADING = re.compile(
+    r"Marker matched: '.*'\. Downloading [1-9]\d* video\(s\)\.", re.DOTALL)
+# orchestrator.py logs this, with its leading blank line, before every video.
+_VIDEO_STARTED = re.compile(r"\n--- Video [1-9]\d*/[1-9]\d* ---")
+
+
+def _log_line(message) -> str:
+    """The text of a log message. An object that can't be printed gets a placeholder."""
+    try:
+        return str(message)
+    except Exception:  # noqa: BLE001 - a broken __str__ must not stop the log
+        return "<log message could not be displayed>"
+
+
+def _screen_room(widget):
+    """(width, height) a window may use: the screen less a title bar and taskbar."""
+    width, height = widget.winfo_screenwidth(), widget.winfo_screenheight()
+    return width, height - max(80, height // 8)
+
+
+def _is_problem(line: str) -> bool:
+    """Tell whether a logged line reports a failure the user must see."""
+    if line.startswith("[scan] page "):
+        return " failed to render twice" in line
+    return line.startswith(_PROBLEM_PREFIXES)
 
 
 class App:
@@ -38,7 +81,6 @@ class App:
         except Exception:
             _ver = "dev"
         self.root.title(f"Video Auto-Downloader v{_ver}")
-        self.root.geometry("900x700")
         self.root.minsize(700, 500)
 
         # Message queue for thread-safe logging
@@ -52,153 +94,233 @@ class App:
         self._async_loop: Optional[asyncio.AbstractEventLoop] = None
 
         self._build_ui()
+        self._set_opening_size()
         self._check_first_run()
         self._poll_log_queue()
 
+    def _set_opening_size(self):
+        """Derive the minimum size from the layout, then open with some air.
+
+        At ordinary scaling the layout needs less than 700x500, so that stays
+        the minimum. At higher scaling the minimum grows to what the layout
+        requests, so no control is squeezed or cut off; the screen limits both.
+        """
+        self.root.update_idletasks()
+        room_w, room_h = _screen_room(self.root)
+        min_w = min(max(700, self.root.winfo_reqwidth()), room_w)
+        min_h = min(max(500, self.root.winfo_reqheight()), room_h)
+        self.root.minsize(min_w, min_h)
+        width = min(max(900, min_w), room_w)
+        height = min(max(min_h, self.root.winfo_reqheight() + self._theme.pad * 4), room_h)
+        self.root.geometry(f"{width}x{height}")
+
+    def _panel(self, parent, title, row, column, **grid):
+        """Add a panel to parent's grid and return it. Without a title it has no heading."""
+        # Rows are tighter than columns so that the panels fit a short window.
+        pad, gap = self._theme.pad, max(1, self._theme.pad // 2)
+        if title:
+            panel = ttk.Labelframe(
+                parent, text=title, style="Panel.TLabelframe", padding=(pad, gap, pad, gap))
+        else:
+            panel = ttk.Frame(parent, style="Panel.TFrame", padding=(pad, gap, pad, gap))
+        panel.grid(row=row, column=column, sticky="nsew", **grid)
+        return panel
+
+    def _labeled(self, parent, row, text, widget, sticky="ew"):
+        """Grid a muted label and its field as one row of a two-column panel."""
+        gap = max(1, self._theme.pad // 2)
+        above = {"pady": (gap, 0)} if row else {}
+        ttk.Label(parent, text=text, style="Muted.TLabel").grid(
+            row=row, column=0, sticky="w", padx=(0, gap), **above)
+        widget.grid(row=row, column=1, sticky=sticky, **above)
+
+    def _text_line(self, parent, variable, style="TLabel"):
+        """A label for variable text: long text is clipped, never widens a row."""
+        return ttk.Label(parent, textvariable=variable, style=style, width=1, anchor="w")
+
     def _build_ui(self):
-        """Build the main UI."""
-        # Main frame with padding
-        main_frame = ttk.Frame(self.root, padding=10)
-        main_frame.pack(fill=tk.BOTH, expand=True)
+        """Build the main UI: a static grid of panels plus a Details window."""
+        self._theme = gui_theme.apply_theme(self.root)
+        gap = max(1, self._theme.pad // 2)
 
-        # --- URL Input Section ---
-        url_frame = ttk.LabelFrame(main_frame, text="Target Page", padding=5)
-        url_frame.pack(fill=tk.X, pady=(0, 10))
+        # Rows 0-3 keep their size; row 4 takes any extra height.
+        main = ttk.Frame(self.root, padding=(self._theme.pad, gap, self._theme.pad, gap))
+        main.pack(fill=tk.BOTH, expand=True)
+        main.columnconfigure(0, weight=1, uniform="modes")
+        main.columnconfigure(1, weight=1, uniform="modes")
+        main.rowconfigure(4, weight=1)
 
-        ttk.Label(url_frame, text="URL:").pack(side=tk.LEFT, padx=(0, 5))
+        # --- Header ---
+        header = ttk.Frame(main)
+        header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, gap))
+        header.columnconfigure(0, weight=1)
+        ttk.Label(header, text="Video Auto-Downloader", style="Title.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self._details_btn = ttk.Button(header, text="Details", command=self._show_details)
+        self._details_btn.grid(row=0, column=1, padx=(gap, 0))
+        self._settings_btn = ttk.Button(header, text="Settings", command=self._open_settings)
+        self._settings_btn.grid(row=0, column=2, padx=(gap, 0))
+
+        # --- Source ---
+
+        source = self._panel(main, None, 1, 0, columnspan=2, pady=(0, gap))
+        source.columnconfigure(1, weight=1)
         self._url_var = tk.StringVar()
         # Editable combobox: type a new URL or pick a previously-used one.
         self._url_combo = ttk.Combobox(
-            url_frame, textvariable=self._url_var, width=70,
+            source, textvariable=self._url_var, width=20,
             values=self.config.get("url_history", []),
         )
-        self._url_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        self._labeled(source, 0, "URL", self._url_combo)
         self._bind_marker_checkpoint_events()
 
         # Remove the current URL from saved history.
         self._url_remove_btn = ttk.Button(
-            url_frame, text="✕", width=3, command=self._remove_current_url
+            source, text="Remove", command=self._remove_current_url
         )
-        self._url_remove_btn.pack(side=tk.LEFT)
-
-        # --- Download Path Section ---
-        path_frame = ttk.LabelFrame(main_frame, text="Download Location", padding=5)
-        path_frame.pack(fill=tk.X, pady=(0, 10))
+        self._url_remove_btn.grid(row=0, column=2, sticky="ew", padx=(gap, 0))
 
         self._path_var = tk.StringVar(value=self.config.get("download_dir", ""))
-        path_entry = ttk.Entry(path_frame, textvariable=self._path_var, width=60)
-        path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        self._labeled(
+            source, 1, "Save to",
+            ttk.Entry(source, textvariable=self._path_var, width=20))
+        ttk.Button(source, text="Browse...", command=self._browse_path).grid(
+            row=1, column=2, sticky="ew", padx=(gap, 0), pady=(gap, 0))
 
-        browse_btn = ttk.Button(path_frame, text="Browse...", command=self._browse_path)
-        browse_btn.pack(side=tk.LEFT)
-
-        # --- Pagination Section ---
-        pagination_frame = ttk.LabelFrame(main_frame, text="Pagination", padding=5)
-        pagination_frame.pack(fill=tk.X, pady=(0, 10))
-
-        self._pagination_enabled_var = tk.BooleanVar(
-            value=self.config.get("pagination", {}).get("enabled", False)
-        )
-        ttk.Checkbutton(
-            pagination_frame, text="Enable pagination",
-            variable=self._pagination_enabled_var
-        ).pack(side=tk.LEFT, padx=(0, 15))
-
-        ttk.Label(pagination_frame, text="Start page:").pack(side=tk.LEFT, padx=(0, 3))
-        self._start_page_var = tk.StringVar(
-            value=str(self.config.get("pagination", {}).get("start_page", 1))
-        )
-        ttk.Entry(pagination_frame, textvariable=self._start_page_var, width=5).pack(
-            side=tk.LEFT, padx=(0, 10))
-
-        ttk.Label(pagination_frame, text="End page:").pack(side=tk.LEFT, padx=(0, 3))
-        self._end_page_var = tk.StringVar(
-            value=str(self.config.get("pagination", {}).get("end_page", 1))
-        )
-        ttk.Entry(pagination_frame, textvariable=self._end_page_var, width=5).pack(
-            side=tk.LEFT, padx=(0, 10))
-
-        ttk.Label(pagination_frame, text="Page selector:").pack(side=tk.LEFT, padx=(0, 3))
-        self._page_selector_var = tk.StringVar(
-            value=self.config.get("pagination", {}).get("page_number_selector", "")
-        )
-        ttk.Entry(pagination_frame, textvariable=self._page_selector_var, width=30).pack(
-            side=tk.LEFT, fill=tk.X, expand=True)
-
-        # --- Marker Range Download Section ---
-        marker_frame = ttk.LabelFrame(
-            main_frame, text="Marker Range Download", padding=5)
-        marker_frame.pack(fill=tk.X, pady=(0, 10))
-
-        ttk.Label(marker_frame, text="Stop at title:").pack(side=tk.LEFT, padx=(0, 5))
+        # --- Download up to title ---
+        marker = self._panel(
+            main, "Download up to title", 2, 0, padx=(0, gap), pady=(0, gap))
+        marker.columnconfigure(1, weight=1)
         self._marker_title_var = tk.StringVar()
-        ttk.Entry(marker_frame, textvariable=self._marker_title_var, width=40).pack(
-            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-
-        self._marker_btn = ttk.Button(
-            marker_frame, text="⏬ Download up to title",
-            command=self._start_marker_download)
-        self._marker_btn.pack(side=tk.LEFT)
+        self._labeled(
+            marker, 0, "Stop at title",
+            ttk.Entry(marker, textvariable=self._marker_title_var, width=10))
 
         self._saved_checkpoint_var = tk.StringVar(
             value="Saved checkpoint: none for this URL"
         )
+        self._text_line(marker, self._saved_checkpoint_var, "Muted.TLabel").grid(
+            row=1, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
         ttk.Label(
-            main_frame,
-            textvariable=self._saved_checkpoint_var,
-            font=("Segoe UI", 8),
-            foreground="gray",
-        ).pack(anchor=tk.W)
+            marker, style="Muted.TLabel", wraplength=_HINT_WIDTH, justify="left",
+            text="Newer videos only. The matching title is skipped.",
+        ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
 
-        ttk.Label(
-            main_frame,
-            text="(downloads videos newer than the first title match; "
-                 "the matching video is not downloaded)",
-            font=("Segoe UI", 8), foreground="gray",
-        ).pack(anchor=tk.W, pady=(0, 10))
+        # The spacer row keeps both action buttons on the panels' bottom line.
+        marker.rowconfigure(3, weight=1)
+        self._marker_btn = ttk.Button(
+            marker, text="Download up to title", style="Primary.TButton",
+            command=self._start_marker_download)
+        self._marker_btn.grid(row=4, column=0, columnspan=2, sticky="e", pady=(gap, 0))
 
-        # --- Control Buttons ---
-        ctrl_frame = ttk.Frame(main_frame)
-        ctrl_frame.pack(fill=tk.X, pady=(0, 10))
+        # --- Pagination ---
+        pagination = self._panel(
+            main, "Pagination (Start download all)", 2, 1, pady=(0, gap))
+        pagination.columnconfigure(3, weight=1)
+        self._pagination_enabled_var = tk.BooleanVar(
+            value=self.config.get("pagination", {}).get("enabled", False)
+        )
+        ttk.Checkbutton(
+            pagination, text="Enable pagination",
+            variable=self._pagination_enabled_var
+        ).grid(row=0, column=0, columnspan=4, sticky="w")
+        self._start_page_var = tk.StringVar(
+            value=str(self.config.get("pagination", {}).get("start_page", 1))
+        )
+        self._end_page_var = tk.StringVar(
+            value=str(self.config.get("pagination", {}).get("end_page", 1))
+        )
+        self._page_selector_var = tk.StringVar(
+            value=self.config.get("pagination", {}).get("page_number_selector", "")
+        )
+        # Start and end page share a row; the selector below spans the same width.
+        ttk.Label(pagination, text="Start page", style="Muted.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, gap), pady=(gap, 0))
+        ttk.Entry(pagination, textvariable=self._start_page_var, width=4).grid(
+            row=1, column=1, sticky="w", pady=(gap, 0))
+        ttk.Label(pagination, text="End page", style="Muted.TLabel").grid(
+            row=1, column=2, sticky="w", padx=(gap, gap), pady=(gap, 0))
+        ttk.Entry(pagination, textvariable=self._end_page_var, width=4).grid(
+            row=1, column=3, sticky="w", pady=(gap, 0))
+        ttk.Label(pagination, text="Page selector", style="Muted.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, gap), pady=(gap, 0))
+        ttk.Entry(pagination, textvariable=self._page_selector_var, width=4).grid(
+            row=2, column=1, columnspan=3, sticky="ew", pady=(gap, 0))
 
-        self._start_btn = ttk.Button(ctrl_frame, text="▶ Start Download All",
-                                     command=self._start_download)
-        self._start_btn.pack(side=tk.LEFT, padx=(0, 5))
+        pagination.rowconfigure(3, weight=1)
+        self._start_btn = ttk.Button(
+            pagination, text="Start download all", style="Primary.TButton",
+            command=self._start_download)
+        self._start_btn.grid(row=4, column=0, columnspan=4, sticky="e", pady=(gap, 0))
 
-        self._stop_btn = ttk.Button(ctrl_frame, text="■ Stop",
-                                    command=self._stop_download, state=tk.DISABLED)
-        self._stop_btn.pack(side=tk.LEFT, padx=(0, 5))
-
-        ttk.Separator(ctrl_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=10)
-
-        self._settings_btn = ttk.Button(ctrl_frame, text="⚙ Settings",
-                                        command=self._open_settings)
-        self._settings_btn.pack(side=tk.LEFT, padx=(0, 5))
-
-        # --- Progress ---
-        progress_frame = ttk.Frame(main_frame)
-        progress_frame.pack(fill=tk.X, pady=(0, 5))
-
+        # --- Status ---
+        status = self._panel(main, None, 3, 0, columnspan=2)
+        status.columnconfigure(0, weight=1)
         self._status_var = tk.StringVar(value="Ready")
-        ttk.Label(progress_frame, textvariable=self._status_var,
-                  font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+        self._text_line(status, self._status_var, "Status.TLabel").grid(
+            row=0, column=0, sticky="ew")
+        self._stop_btn = ttk.Button(
+            status, text="Stop", style="Danger.TButton",
+            command=self._stop_download, state=tk.DISABLED)
+        self._stop_btn.grid(row=0, column=1, sticky="e", padx=(gap, 0))
 
         self._progress_var = tk.StringVar(value="")
-        ttk.Label(progress_frame, textvariable=self._progress_var).pack(side=tk.RIGHT)
+        self._text_line(status, self._progress_var).grid(
+            row=1, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
 
-        # --- Log Area ---
-        log_frame = ttk.LabelFrame(main_frame, text="Log", padding=5)
-        log_frame.pack(fill=tk.BOTH, expand=True)
+        self._problem_var = tk.StringVar(value="")
+        self._text_line(status, self._problem_var, "Problem.TLabel").grid(
+            row=2, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
 
+        self._build_details_window()
+        self._url_combo.focus_set()
+
+    def _build_details_window(self):
+        """Create the window that holds the transcript. It starts hidden."""
+        theme = self._theme
+        self._details_placed = False
+        self._log_window = tk.Toplevel(self.root)
+        # Withdraw before the first idle pass: nothing flashes or takes focus.
+        self._log_window.withdraw()
+        self._log_window.title("Details: Video Auto-Downloader")
+        self._log_window.geometry("760x420")
+        self._log_window.minsize(420, 240)
+        self._log_window.configure(background=gui_theme.PALETTE["canvas"])
+        self._log_window.protocol("WM_DELETE_WINDOW", self._hide_details)
+        self._log_window.bind("<Escape>", lambda _event: self._hide_details())
+
+        frame = ttk.Frame(self._log_window, padding=theme.pad)
+        frame.pack(fill=tk.BOTH, expand=True)
+        # Packed first and at the bottom, so Clear Log stays reachable however
+        # small the window gets; the transcript takes whatever space is left.
+        ttk.Button(frame, text="Clear Log", command=self._clear_log).pack(
+            side=tk.BOTTOM, anchor=tk.E, pady=(max(1, theme.pad // 2), 0))
+        # width and height only seed the requested size; they are kept tiny so
+        # the window can shrink to its minimum size.
         self._log_text = scrolledtext.ScrolledText(
-            log_frame, height=20, font=("Consolas", 9),
-            wrap=tk.WORD, state=tk.DISABLED
+            frame, width=1, height=1, font=theme.mono, wrap=tk.WORD, state=tk.DISABLED,
+            background=gui_theme.PALETTE["surface"], foreground=gui_theme.PALETTE["ink"],
+            selectbackground=gui_theme.PALETTE["signal"],
+            selectforeground=gui_theme.PALETTE["surface"],
+            insertbackground=gui_theme.PALETTE["ink"], relief=tk.FLAT,
+            borderwidth=0, highlightthickness=0, padx=theme.pad, pady=theme.pad,
         )
         self._log_text.pack(fill=tk.BOTH, expand=True)
 
-        # Clear log button
-        clear_btn = ttk.Button(log_frame, text="Clear Log", command=self._clear_log)
-        clear_btn.pack(anchor=tk.E, pady=(5, 0))
+    def _show_details(self):
+        """Show the transcript window, next to the main window the first time."""
+        if not self._details_placed:
+            # Later showings keep wherever the user moved the window.
+            self._details_placed = True
+            offset = self._theme.pad * 3
+            self._log_window.geometry(
+                f"+{self.root.winfo_rootx() + offset}+{self.root.winfo_rooty() + offset}")
+        self._log_window.deiconify()
+        self._log_window.lift()
+
+    def _hide_details(self):
+        """Hide the transcript window. Its text is kept for the next showing."""
+        self._log_window.withdraw()
 
     def _check_first_run(self):
         """Auto-detect AdGuard extension path on first run."""
@@ -290,18 +412,151 @@ class App:
         """Thread-safe logging to the text widget."""
         self._log_queue.put(message)
 
+    # --- Run status -------------------------------------------------------
+    # Only the Tk thread touches this. A run is tracked from its valid start to
+    # its finish callback. When a second run starts while another is active,
+    # the status goes neutral until every run has ended, because the shared
+    # logs and results can't be told apart per run.
+
+    def _run_info(self) -> dict:
+        return self.__dict__.setdefault(
+            "_run_state", {"runs": {}, "serial": 0, "combined": False})
+
+    def _begin_run(self, kind: str, status: str, pages=None) -> int:
+        """Record a run that is really starting and show its first stage.
+
+        pages is the number of pages a Download all run was asked to process.
+        run["stop"] is "" until Stop is pressed, then "requested" when a worker
+        received it or "not_sent" when none existed yet.
+        """
+        info = self._run_info()
+        info["serial"] += 1
+        run_id = info["serial"]
+        if info["runs"]:
+            info["combined"] = True
+        info["runs"][run_id] = {
+            "kind": kind, "stop": "", "downloading": False, "result": False,
+            "pages": pages}
+        if info["combined"]:
+            self._status_var.set("Multiple runs active")
+            self._progress_var.set("")
+        else:
+            self._status_var.set(status)
+            self._progress_var.set("")
+        return run_id
+
+    def _live_run(self, run_id=None):
+        """The run whose status may be shown now, or None.
+
+        None while runs overlap or when the run is not active. Without an id,
+        the only active run counts.
+        """
+        info = self._run_info()
+        if info["combined"]:
+            return None
+        runs = info["runs"]
+        if run_id is None and len(runs) == 1:
+            return next(iter(runs.values()))
+        return runs.get(run_id)
+
+    def _set_stage(self, run_id, text: str):
+        run = self._live_run(run_id)
+        # A later stage never replaces a stop request or a further stage.
+        if run is not None and run["stop"] != "requested" and not run["downloading"]:
+            self._status_var.set(text)
+
+    def _set_result(self, run_id, text: str):
+        run = self._live_run(run_id)
+        if run is not None:
+            run["result"] = True
+            self._progress_var.set(text)
+
+    def _note_stage(self, text: str):
+        """Move a clean single run on to downloading when its own log line says so.
+
+        The whole queue item must match, so a title can't imitate the line.
+        """
+        info = self._run_info()
+        if info["combined"] or len(info["runs"]) != 1:
+            return
+        run = next(iter(info["runs"].values()))
+        if run["stop"] == "requested" or run["downloading"]:
+            return
+        if run["kind"] == "marker" and _MARKER_DOWNLOADING.fullmatch(text):
+            run["downloading"] = True
+            self._status_var.set("Downloading newer videos...")
+        elif run["kind"] == "all" and _VIDEO_STARTED.fullmatch(text):
+            run["downloading"] = True
+            self._status_var.set("Downloading videos...")
+
+    def _show_download_result(self, run_id, results: dict):
+        """Summarise a Download all run in one line, from the counts it reports."""
+        run = self._live_run(run_id)
+        if run is None:
+            return
+        done, failed = len(results["downloaded"]), len(results["failed"])
+        skipped = len(results["skipped"])
+        counts = f"{done} downloaded, {failed} failed, {skipped} skipped"
+        pages, requested = results.get("pages_processed"), run["pages"]
+        if pages == 0:
+            text = "No pages processed. See Details."
+        elif run["stop"] == "requested" and skipped:
+            # Stop reached the worker and it left videos unfinished: only then
+            # is the run stopped. A late stop leaves no skipped videos.
+            text = f"Stopped: {done} downloaded, {failed} failed, {skipped} unfinished"
+        elif pages and requested and pages < requested:
+            tail = counts if failed or skipped else f"{done} downloaded."
+            text = f"Processed {pages} of {requested} pages. {tail}"
+        elif results.get("videos_found") == 0 or not (done or failed or skipped):
+            text = "No videos found."
+        elif not failed and not skipped:
+            text = f"Completed: {done} downloaded"
+        else:
+            text = f"Partial: {counts}"
+        self._set_result(run_id, text)
+
+    def _note_problem(self, message):
+        """Show the first line of a logged failure in the problem line.
+
+        Returns True when the problem line was set. Never raises: a message
+        that can't be read leaves the problem line alone.
+        """
+        try:
+            line = str(message).partition("\n")[0].rstrip("\r")
+            if self._run_info()["combined"]:
+                return False  # which run failed is unknown; Details has the line
+            if _is_problem(line):
+                self._problem_var.set("Last error: " + line)
+                return True
+        except Exception:  # noqa: BLE001 - the transcript must still get the line
+            pass
+        return False
+
+    def _drain_log_queue(self):
+        """Move every queued message into the transcript. The text stays read-only."""
+        try:
+            while True:
+                text = _log_line(self._log_queue.get_nowait())
+                self._note_problem(text)
+                try:
+                    self._note_stage(text)
+                except Exception:  # noqa: BLE001 - the transcript must still get the line
+                    pass
+                self._log_text.config(state=tk.NORMAL)
+                try:
+                    self._log_text.insert(tk.END, text + "\n")
+                    self._log_text.see(tk.END)
+                finally:
+                    self._log_text.config(state=tk.DISABLED)
+        except queue.Empty:
+            pass
+
     def _poll_log_queue(self):
         """Poll the log queue and update the text widget."""
         try:
-            while True:
-                message = self._log_queue.get_nowait()
-                self._log_text.config(state=tk.NORMAL)
-                self._log_text.insert(tk.END, message + "\n")
-                self._log_text.see(tk.END)
-                self._log_text.config(state=tk.DISABLED)
-        except queue.Empty:
-            pass
-        self.root.after(100, self._poll_log_queue)
+            self._drain_log_queue()
+        finally:
+            self.root.after(100, self._poll_log_queue)
 
     def _clear_log(self):
         """Clear the log text area."""
@@ -355,31 +610,39 @@ class App:
         save_config(self.config)
         ensure_download_dir(self.config)
 
+        # Only a run that really starts clears the last problem. Messages still
+        # queued from the previous run are shown first, so none can reappear later.
+        if getattr(self, "_problem_var", None) is not None:
+            self._drain_log_queue()
+            self._problem_var.set("")
         self._running = True
         self._start_btn.config(state=tk.DISABLED)
         self._stop_btn.config(state=tk.NORMAL)
-        self._status_var.set("Starting...")
+        # Pages this run is asked to process, to tell a short result from a full one.
+        requested = (end_page - start_page + 1) if self._pagination_enabled_var.get() else 1
+        run_id = self._begin_run("all", "Opening browser...", pages=requested)
 
         # Run in background thread
-        thread = threading.Thread(target=self._run_download_thread, args=(url,), daemon=True)
+        thread = threading.Thread(
+            target=self._run_download_thread, args=(url, run_id), daemon=True)
         thread.start()
 
-    def _run_download_thread(self, url: str):
+    def _run_download_thread(self, url: str, run_id=None):
         """Background thread that runs the async download orchestrator."""
         loop = asyncio.new_event_loop()
         self._async_loop = loop
         asyncio.set_event_loop(loop)
 
         try:
-            loop.run_until_complete(self._async_download(url))
+            loop.run_until_complete(self._async_download(url, run_id))
         except Exception as e:
             self._log_message(f"ERROR: {e}")
         finally:
             loop.close()
             self._async_loop = None
-            self.root.after(0, self._on_download_finished)
+            self.root.after(0, lambda: self._on_download_finished(run_id))
 
-    async def _async_download(self, url: str):
+    async def _async_download(self, url: str, run_id=None):
         """Async download flow."""
         # Launch browser
         self._log_message("Launching browser...")
@@ -400,17 +663,13 @@ class App:
             self.config, self._browser_manager, self._log_message
         )
 
-        self.root.after(0, lambda: self._status_var.set("Downloading..."))
+        self.root.after(0, lambda: self._set_stage(run_id, "Working on the page..."))
 
         try:
             results = await self._orchestrator.run(url)
 
             # Update progress display
-            self.root.after(0, lambda: self._progress_var.set(
-                f"Done: {len(results['downloaded'])} downloaded, "
-                f"{len(results['failed'])} failed, "
-                f"{len(results['skipped'])} skipped"
-            ))
+            self.root.after(0, lambda: self._show_download_result(run_id, results))
         finally:
             # Close browser
             await self._browser_manager.close()
@@ -442,53 +701,75 @@ class App:
         save_config(self.config)
         ensure_download_dir(self.config)
 
+        # Only a run that really starts clears the last problem. Messages still
+        # queued from the previous run are shown first, so none can reappear later.
+        if getattr(self, "_problem_var", None) is not None:
+            self._drain_log_queue()
+            self._problem_var.set("")
         self._running = True
         self._start_btn.config(state=tk.DISABLED)
         self._marker_btn.config(state=tk.DISABLED)
         self._stop_btn.config(state=tk.NORMAL)
-        self._status_var.set("Scanning...")
+        run_id = self._begin_run("marker", "Searching for title...")
 
         thread = threading.Thread(
-            target=self._run_marker_thread, args=(url, title), daemon=True)
+            target=self._run_marker_thread, args=(url, title, run_id), daemon=True)
         thread.start()
 
-    def _run_marker_thread(self, url: str, title: str):
+    def _run_marker_thread(self, url: str, title: str, run_id=None):
         """Background thread running the async marker-range download."""
         loop = asyncio.new_event_loop()
         self._async_loop = loop
         asyncio.set_event_loop(loop)
         try:
-            loop.run_until_complete(self._async_marker(url, title))
+            loop.run_until_complete(self._async_marker(url, title, run_id))
         except Exception as e:
             self._log_message(f"ERROR: {e}")
         finally:
             loop.close()
             self._async_loop = None
-            self.root.after(0, self._on_download_finished)
+            self.root.after(0, lambda: self._on_download_finished(run_id))
 
-    async def _async_marker(self, url: str, title: str):
+    async def _async_marker(self, url: str, title: str, run_id=None):
         """Async marker-range flow. crawl4ai self-manages its browser — no
         BrowserManager needed here."""
-        self.root.after(0, lambda: self._status_var.set("Scanning..."))
+        self.root.after(0, lambda: self._set_stage(run_id, "Searching for title..."))
         self._marker_dl = MarkerRangeDownloader(self.config, self._log_message)
         try:
             summary = await self._marker_dl.run(url, title)
-            self.root.after(0, lambda: self._show_marker_result(url, summary))
+            self.root.after(0, lambda: self._show_marker_result(url, summary, run_id))
         finally:
             self._marker_dl = None
 
-    def _show_marker_result(self, url: str, summary: dict):
+    def _marker_result_text(self, summary: dict) -> str:
+        """One line for a marker run, using only what the summary reports."""
+        done, failed = summary.get("completed", 0), summary.get("failed", 0)
+        skipped, total = summary.get("skipped", 0), summary.get("total", 0)
+        counts = f"{done} downloaded, {failed} failed, {skipped} skipped"
+        # After a stop the backend counts what it never got to as skipped.
+        unfinished_counts = f"{done} downloaded, {failed} failed, {skipped} unfinished"
+        reason, pages = summary.get("reason"), summary.get("pages_scanned", 0)
+        if summary.get("matched"):
+            # A stop asked for after the last video does not make the run stopped.
+            if reason == "stopped" and (skipped or total != done + failed):
+                return f"Stopped: {unfinished_counts}"
+            if total == 0:
+                return "No new videos since the marker."
+            return f"Finished: {counts}"
+        if reason == "stopped":
+            return f"Stopped: {unfinished_counts}"
+        if reason == "cap_reached":
+            return f"Title not found in {pages} pages (search limit)."
+        if reason == "empty_page":
+            return f"Title not found; listing ended at page {pages}."
+        if reason == "render_failed":
+            return "Search failed: a page did not load."
+        return "Title not found. Nothing downloaded."
+
+    def _show_marker_result(self, url: str, summary: dict, run_id=None):
         """Save the checkpoint and report the result on the Tk thread."""
         saved = self._persist_marker_checkpoint(url, summary)
-        if summary.get("reason") == "stopped" or summary.get("matched"):
-            status = "Stopped" if summary.get("reason") == "stopped" else "Done"
-            self._progress_var.set(
-                f"{status}: {summary['completed']} downloaded, "
-                f"{summary['failed']} failed, {summary['skipped']} skipped")
-        else:
-            self._progress_var.set(
-                f"Marker not found ({summary.get('pages_scanned', 0)} "
-                f"pages scanned) — nothing downloaded")
+        self._set_result(run_id, self._marker_result_text(summary))
 
         failures = summary.get("failures", [])
         if failures:
@@ -504,29 +785,64 @@ class App:
 
     def _stop_download(self):
         """Request stop of the download process (either mode)."""
+        # Stop reaches a worker only once one exists; during browser launch or
+        # setup there is none, and the request is not forwarded.
+        sent = bool(self._orchestrator or self._marker_dl)
         if self._orchestrator:
             self._orchestrator.request_stop()
         if self._marker_dl:
             self._marker_dl.request_stop()
-        self._status_var.set("Stopping...")
+        info = self._run_info()
+        pending = [run for run in info["runs"].values() if not run["result"]]
+        for run in pending:
+            run["stop"] = "requested" if sent else (run["stop"] or "not_sent")
+        if not info["combined"] and pending:
+            # Asked for, not confirmed: the run ends when its current video does.
+            # A run whose result is already shown is only closing; leave it be.
+            self._status_var.set("Stop requested" if sent else "Stop not sent: still starting")
         self._stop_btn.config(state=tk.DISABLED)
 
-    def _on_download_finished(self):
+    def _on_download_finished(self, run_id=None):
         """Called when a download thread completes (either mode)."""
         self._running = False
         self._start_btn.config(state=tk.NORMAL)
         self._marker_btn.config(state=tk.NORMAL)
         self._stop_btn.config(state=tk.DISABLED)
+        self._end_run(run_id)
+
+    def _end_run(self, run_id):
+        """Update the status for a finished run; a run that overlapped stays neutral."""
+        info = self._run_info()
+        runs = info["runs"]
+        if run_id not in runs and len(runs) == 1:
+            run_id = next(iter(runs))
+        run = runs.pop(run_id, None)
+        if info["combined"]:
+            if runs:
+                self._status_var.set("Download still active")
+                return
+            if hasattr(self, "_log_text"):
+                # Lines logged during the overlap are shown while the neutral
+                # status still holds, so none of them sets the problem line later.
+                self._drain_log_queue()
+            info["combined"] = False
+            self._progress_var.set("Runs ended. See Details.")
+        elif run is not None and not run["result"]:
+            self._progress_var.set("Ended with no result. See Details.")
         self._status_var.set("Ready")
 
     def _open_settings(self):
         """Open settings dialog."""
-        SettingsDialog(self.root, self.config, self._on_settings_saved)
+        # The dialog reads the live config when it saves, so anything written
+        # while it was open (a checkpoint, a URL) is kept.
+        SettingsDialog(
+            self.root, self.config, self._on_settings_saved,
+            current_config=lambda: self.config)
 
     def _on_settings_saved(self, new_config: dict):
         """Called when settings are saved."""
+        # "Save to" is not a setting here, so what is typed in it stays.
         self.config = new_config
-        self._path_var.set(self.config.get("download_dir", ""))
         self._log_message("Settings saved.")
 
     def run(self):
@@ -537,89 +853,167 @@ class App:
 class SettingsDialog:
     """Settings dialog window."""
 
-    def __init__(self, parent, config: dict, on_save_callback):
+    def __init__(self, parent, config: dict, on_save_callback, current_config=None):
         self.config = config.copy()
         self.on_save = on_save_callback
+        # Returns the config to merge into on Save; defaults to the one passed in.
+        self._current_config = current_config or (lambda: config)
 
         self.window = tk.Toplevel(parent)
         self.window.title("Settings")
-        self.window.geometry("650x500")
         self.window.transient(parent)
         self.window.grab_set()
 
         self._build_ui()
+        self._fit_to_content()
+
+    def _fit_to_content(self):
+        """Size the window from its real layout, within what the screen allows.
+
+        The window opens at 650x500, or larger when the fields need it. When the
+        screen is too small for all of them, the fields scroll and Save and
+        Cancel stay in view.
+        """
+        self.window.update_idletasks()
+        room_w, room_h = _screen_room(self.window)
+        pad, gap = self._pad, self._gap
+        bar_h = self._buttons.winfo_reqheight()
+        want_w = self._content.winfo_reqwidth() + self._scrollbar.winfo_reqwidth() + 2 * pad + gap
+        want_h = self._content.winfo_reqheight() + bar_h + 2 * pad + gap
+        min_w, min_h = min(want_w, room_w), min(want_h, room_h)
+        self.window.minsize(min_w, min_h)
+        width, height = min(max(650, want_w), room_w), min(max(500, want_h), room_h)
+        parent = self.window.master
+        left = max(0, min(parent.winfo_rootx() + 3 * pad, self.window.winfo_screenwidth() - width))
+        top = max(0, min(parent.winfo_rooty() + 3 * pad, room_h - height))
+        self.window.geometry(f"{width}x{height}+{left}+{top}")
+
+    def _on_content_resized(self, _event=None):
+        self._viewport.configure(scrollregion=(
+            0, 0, self._content.winfo_reqwidth(), self._content.winfo_reqheight()))
+        self._update_scrollbar()
+
+    def _on_viewport_resized(self, event):
+        self._viewport.itemconfigure(self._content_id, width=event.width)
+        self._update_scrollbar()
+
+    def _update_scrollbar(self):
+        """Show the scrollbar only while the fields are taller than the viewport."""
+        too_tall = self._content.winfo_reqheight() > self._viewport.winfo_height()
+        if too_tall and not self._scrollbar.winfo_ismapped():
+            self._scrollbar.grid(row=0, column=1, sticky="ns", padx=(self._gap, 0))
+        elif not too_tall and self._scrollbar.winfo_ismapped():
+            self._scrollbar.grid_remove()
+            self._viewport.yview_moveto(0)
+
+    def _reveal_focus(self, event):
+        """Scroll the field that just got focus into the viewport."""
+        widget = event.widget
+        if not str(widget).startswith(str(self._content) + "."):
+            return
+        total = self._content.winfo_reqheight()
+        shown = self._viewport.winfo_height()
+        if total <= shown:
+            return
+        top = widget.winfo_rooty() - self._content.winfo_rooty()
+        bottom = top + widget.winfo_height()
+        first = self._viewport.canvasy(0)
+        if top < first:
+            self._viewport.yview_moveto(max(0, top - self._gap) / total)
+        elif bottom > first + shown:
+            self._viewport.yview_moveto((bottom + self._gap - shown) / total)
+
+    def _on_mouse_wheel(self, event):
+        if self._scrollbar.winfo_ismapped():
+            self._viewport.yview_scroll(-1 if event.delta > 0 else 1, "units")
 
     def _build_ui(self):
-        frame = ttk.Frame(self.window, padding=15)
-        frame.pack(fill=tk.BOTH, expand=True)
+        theme = gui_theme.apply_theme(self.window)
+        pad, gap = theme.pad, max(1, theme.pad // 2)
+        self.window.configure(background=gui_theme.PALETTE["canvas"])
 
-        # Download directory
-        ttk.Label(frame, text="Download Directory:").pack(anchor=tk.W)
-        self._dl_dir_var = tk.StringVar(value=self.config.get("download_dir", ""))
-        dl_frame = ttk.Frame(frame)
-        dl_frame.pack(fill=tk.X, pady=(0, 10))
-        ttk.Entry(dl_frame, textvariable=self._dl_dir_var, width=60).pack(
-            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(dl_frame, text="Browse", command=self._browse_dl_dir).pack(side=tk.LEFT)
+        self._pad, self._gap = pad, gap
+        outer = ttk.Frame(self.window, padding=pad)
+        outer.pack(fill=tk.BOTH, expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(0, weight=1)
 
-        # AdGuard Extension Path
-        ttk.Label(frame, text="AdGuard AdBlocker Extension Path (optional):").pack(anchor=tk.W)
-        self._adguard_path_var = tk.StringVar(value=self.config.get("adguard_extension_path", ""))
-        adguard_frame = ttk.Frame(frame)
-        adguard_frame.pack(fill=tk.X, pady=(0, 10))
-        ttk.Entry(adguard_frame, textvariable=self._adguard_path_var, width=60).pack(
-            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(adguard_frame, text="Browse", command=self._browse_adguard).pack(side=tk.LEFT)
-        ttk.Button(adguard_frame, text="Auto-Detect", command=self._auto_detect_adguard).pack(
-            side=tk.LEFT, padx=(5, 0))
+        # The fields scroll inside a viewport; Save and Cancel stay below it.
+        # The canvas asks for almost no size, so the window can shrink freely.
+        self._viewport = tk.Canvas(
+            outer, width=1, height=1, borderwidth=0, highlightthickness=0,
+            background=gui_theme.PALETTE["canvas"])
+        self._scrollbar = ttk.Scrollbar(
+            outer, orient=tk.VERTICAL, command=self._viewport.yview)
+        self._viewport.configure(yscrollcommand=self._scrollbar.set)
+        self._viewport.grid(row=0, column=0, sticky="nsew")
+        frame = ttk.Frame(self._viewport)
+        self._content = frame
+        self._content_id = self._viewport.create_window(0, 0, window=frame, anchor="nw")
+        frame.columnconfigure(0, weight=1)
+        frame.bind("<Configure>", self._on_content_resized)
+        self._viewport.bind("<Configure>", self._on_viewport_resized)
+        # Tab into a field that is out of view and it scrolls into view.
+        self.window.bind("<FocusIn>", self._reveal_focus)
+        self.window.bind("<MouseWheel>", self._on_mouse_wheel)
 
-        # Chrome User Data Dir
-        ttk.Label(frame, text="Chrome User Data Directory (leave empty for temp profile):").pack(
-            anchor=tk.W)
+        def group(title, row):
+            box = ttk.Labelframe(frame, text=title, style="Panel.TLabelframe", padding=pad)
+            box.grid(row=row, column=0, sticky="ew", pady=(0, gap))
+            box.columnconfigure(1, weight=1)
+            return box
+
+        def above(row):
+            return {"pady": (gap, 0)} if row else {}
+
+        def field(box, row, text, variable, width=10, stretch=True, buttons=()):
+            """One row: a muted label, its entry, then any buttons after it."""
+            ttk.Label(box, text=text, style="Muted.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, gap), **above(row))
+            ttk.Entry(box, textvariable=variable, width=width).grid(
+                row=row, column=1, sticky="ew" if stretch else "w", **above(row))
+            for column, (label, command) in enumerate(buttons, start=2):
+                ttk.Button(box, text=label, command=command).grid(
+                    row=row, column=column, padx=(gap, 0), **above(row))
+
+        def hint(box, row, text):
+            ttk.Label(box, text=text, style="Muted.TLabel", wraplength=380).grid(
+                row=row, column=1, columnspan=3, sticky="w", **above(row))
+
+        # Browser
+        browser = group("Browser", 0)
         self._chrome_dir_var = tk.StringVar(value=self.config.get("chrome_user_data_dir", ""))
-        chrome_frame = ttk.Frame(frame)
-        chrome_frame.pack(fill=tk.X, pady=(0, 10))
-        ttk.Entry(chrome_frame, textvariable=self._chrome_dir_var, width=60).pack(
-            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(chrome_frame, text="Browse", command=self._browse_chrome).pack(side=tk.LEFT)
+        field(browser, 0, "Chrome user data directory", self._chrome_dir_var,
+              buttons=[("Browse", self._browse_chrome)])
+        hint(browser, 1, "Leave it empty to use a temporary profile.")
+        self._adguard_path_var = tk.StringVar(value=self.config.get("adguard_extension_path", ""))
+        field(browser, 2, "AdGuard extension path (optional)", self._adguard_path_var,
+              buttons=[("Browse", self._browse_adguard),
+                       ("Auto-Detect", self._auto_detect_adguard)])
 
         # yt-dlp format
-        ttk.Separator(frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
-        ttk.Label(
-            frame,
-            text="yt-dlp format string (default: bv*+ba/b — best video+audio, requires ffmpeg):",
-        ).pack(anchor=tk.W)
+        formats = group("yt-dlp format", 1)
         self._ytdlp_format_var = tk.StringVar(
             value=self.config.get("yt_dlp_format", "bv*+ba/b")
         )
-        ttk.Entry(frame, textvariable=self._ytdlp_format_var, width=40).pack(
-            anchor=tk.W, pady=(0, 10))
+        field(formats, 0, "Format string", self._ytdlp_format_var)
+        hint(formats, 1, "The default, bv*+ba/b, takes the best video+audio. It needs ffmpeg.")
 
         # Timeouts
-        ttk.Separator(frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
-        ttk.Label(frame, text="Timeouts (milliseconds):").pack(anchor=tk.W)
-
-        timeout_frame = ttk.Frame(frame)
-        timeout_frame.pack(fill=tk.X, pady=(0, 10))
-
-        ttk.Label(timeout_frame, text="Page Load:").grid(row=0, column=0, padx=(0, 5))
+        timeouts = group("Timeouts (milliseconds)", 2)
         self._timeout_page = tk.StringVar(value=str(self.config.get("timeout_page_load", 30000)))
-        ttk.Entry(timeout_frame, textvariable=self._timeout_page, width=8).grid(row=0, column=1, padx=(0, 15))
-
-        ttk.Label(timeout_frame, text="Between Videos:").grid(row=0, column=2, padx=(0, 5))
+        field(timeouts, 0, "Page load", self._timeout_page, width=8, stretch=False)
         self._timeout_between = tk.StringVar(value=str(self.config.get("timeout_between_videos", 3000)))
-        ttk.Entry(timeout_frame, textvariable=self._timeout_between, width=8).grid(row=0, column=3)
+        field(timeouts, 1, "Between videos", self._timeout_between, width=8, stretch=False)
 
-        # Buttons
-        btn_frame = ttk.Frame(frame)
-        btn_frame.pack(fill=tk.X, pady=(20, 0))
-        ttk.Button(btn_frame, text="Save", command=self._save).pack(side=tk.RIGHT, padx=(5, 0))
-        ttk.Button(btn_frame, text="Cancel", command=self.window.destroy).pack(side=tk.RIGHT)
-
-    def _browse_dl_dir(self):
-        path = filedialog.askdirectory(title="Select Download Directory")
-        if path:
-            self._dl_dir_var.set(path)
+        # Buttons, pinned at the bottom right
+        buttons = ttk.Frame(outer)
+        self._buttons = buttons
+        buttons.grid(row=1, column=0, columnspan=2, sticky="e", pady=(gap, 0))
+        ttk.Button(buttons, text="Cancel", command=self.window.destroy).pack(
+            side=tk.LEFT, padx=(0, gap))
+        ttk.Button(buttons, text="Save", style="Primary.TButton", command=self._save).pack(
+            side=tk.LEFT)
 
     def _browse_adguard(self):
         path = filedialog.askdirectory(title="Select AdGuard AdBlocker Extension Directory")
@@ -640,20 +1034,29 @@ class SettingsDialog:
             messagebox.showwarning("Not Found", "Could not auto-detect AdGuard AdBlocker path.")
 
     def _save(self):
-        self.config["download_dir"] = self._dl_dir_var.get()
-        self.config["adguard_extension_path"] = self._adguard_path_var.get()
-        self.config["chrome_user_data_dir"] = self._chrome_dir_var.get()
-        self.config["yt_dlp_format"] = self._ytdlp_format_var.get().strip() or "bv*+ba/b"
-
         try:
-            self.config["timeout_page_load"] = int(self._timeout_page.get())
-            self.config["timeout_between_videos"] = int(self._timeout_between.get())
+            timeout_page = int(self._timeout_page.get())
+            timeout_between = int(self._timeout_between.get())
         except ValueError:
             messagebox.showerror("Invalid", "Timeout values must be integers.")
             return
 
-        save_config(self.config)
-        self.on_save(self.config)
+        # Merge only this dialog's settings into the config as it is now, so the
+        # download folder, URL history, checkpoints and the rest are untouched.
+        merged = dict(self._current_config())
+        merged["adguard_extension_path"] = self._adguard_path_var.get()
+        merged["chrome_user_data_dir"] = self._chrome_dir_var.get()
+        merged["yt_dlp_format"] = self._ytdlp_format_var.get().strip() or "bv*+ba/b"
+        merged["timeout_page_load"] = timeout_page
+        merged["timeout_between_videos"] = timeout_between
+
+        try:
+            save_config(merged)
+        except Exception as exc:  # noqa: BLE001 - keep the dialog open on any write error
+            messagebox.showerror("Error", f"Settings could not be saved:\n{exc}")
+            return
+        self.config = merged
+        self.on_save(merged)
         self.window.destroy()
 
 
