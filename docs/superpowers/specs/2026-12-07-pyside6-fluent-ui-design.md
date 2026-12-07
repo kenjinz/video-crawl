@@ -278,11 +278,34 @@ otherwise; result texts distinguish stopped vs finished as today.
 
 ## Verification
 
+**All local checks run silently.** The owner works on the same machine while
+checks run, so nothing may open a visible window, steal focus, show a modal
+dialog, or launch a visible browser. Concretely:
+
+- Every Qt process started by tests, scripts or agents sets
+  `QT_QPA_PLATFORM=offscreen` (set in `tests/conftest.py` before any Qt
+  import, and in any helper script).
+- Tests never block on a dialog: `MessageBox`, `QFileDialog` and `InfoBar` are
+  patched or driven by `qtbot`; a test that would open a real modal fails
+  rather than waits.
+- **Visual check without a window:** a helper script (e.g.
+  `scripts/render_ui.py`) builds `MainWindow` offscreen, fills it with sample
+  state (idle, running, finished, error InfoBar; both switch modes), and
+  saves PNGs with `widget.grab().save(...)` for light and dark themes, at
+  the minimum size and at 150% scale (`QT_SCALE_FACTOR=1.5`). Agents review
+  those PNGs; the owner looks at them only when asked. Mica isn't drawn
+  offscreen; that is accepted.
+- `--selftest` of the built exe runs offscreen (its Qt check uses the
+  `offscreen` platform) and in the background.
+- No live crawl or real download, and no visible `python app.py` launch, as
+  part of routine checks. Those happen only when the owner asks.
+
+Pass criteria:
 - `pytest` green (existing backend tests untouched and passing).
-- Launch `python app.py`, screenshot light and dark themes, check the
-  Download page at the 700×500 minimum and at 150% scaling.
-- Build with `build.ps1`; run the built exe's `--selftest`; record exe folder size.
-- A live download run only with the owner's authorisation.
+- Rendered PNGs show every Download-page control at the minimum size and at
+  150% scale, in light and dark.
+- `build.ps1` succeeds; the built exe's `--selftest` passes; record the
+  exe folder size.
 
 ## Left to the builder
 
