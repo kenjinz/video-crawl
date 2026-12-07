@@ -300,6 +300,17 @@ dialog, or launch a visible browser. Concretely:
 - No live crawl or real download, and no visible `python app.py` launch, as
   part of routine checks. Those happen only when the owner asks.
 
+**Checks that need the visible app** (real window, real title bar/Mica, a
+real folder picker, a live crawl/download, or launching the built exe
+normally) are not run during implementation or review. Each one is:
+
+- written as a pytest test marked `@pytest.mark.visible` (registered in
+  `pytest.ini`, deselected by default via `addopts = -m "not visible"`), or,
+  when it can't be automated, listed as a manual step in
+  `docs/superpowers/specs/2026-12-07-pyside6-fluent-ui-visible-checks.md`;
+- run only in the **final phase, after the owner explicitly approves it**,
+  with `pytest -m visible` plus the manual list.
+
 Pass criteria:
 - `pytest` green (existing backend tests untouched and passing).
 - Rendered PNGs show every Download-page control at the minimum size and at
