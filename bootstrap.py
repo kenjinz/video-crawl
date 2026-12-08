@@ -70,11 +70,22 @@ def tools_dir() -> Path:
 def set_browser_env() -> None:
     """Point Playwright (and crawl4ai, which uses it) at ``browsers_dir()``.
 
-    Idempotent. Creates the dir so the driver can install into it.
+    Idempotent and filesystem-free: it only sets the environment variable,
+    so importing ``app`` can never fail here — the startup flag guard and
+    the setup window both run after this. The directory itself is created
+    by ``ensure_browser_dir()``, which the guarded paths (selftest and
+    provisioning) call where a failure can be reported.
     """
-    target = str(browsers_dir())
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir())
+
+
+def ensure_browser_dir() -> None:
+    """Create the browsers dir so the driver can install into it.
+
+    ``OSError`` propagates to the caller, which is always a guarded path:
+    provisioning shows it as the setup error, the selftest reports it.
+    """
     browsers_dir().mkdir(parents=True, exist_ok=True)
-    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = target
 
 
 # ---------------------------------------------------------------------------
@@ -202,6 +213,8 @@ def ensure_runtime(progress: Progress = None) -> None:
 
     ffmpeg needs no step (bundled; downloader reads ffmpeg_path()).
     Raises BootstrapError only for the hard requirement: a usable Chromium.
+    An unexpected error (e.g. the app-data directory cannot be created)
+    propagates to the caller, which reports it as the setup error.
 
     Note: we ALWAYS call install_chromium() — the Playwright driver's
     `install chromium` self-verifies and is a fast no-op when the correct
@@ -211,6 +224,7 @@ def ensure_runtime(progress: Progress = None) -> None:
     message, not to skip provisioning.
     """
     set_browser_env()
+    ensure_browser_dir()
     if progress and chromium_present():
         progress("Verifying browser component…")
     install_chromium(progress)  # self-verifying; fast no-op if up-to-date
@@ -222,13 +236,49 @@ def ensure_runtime(progress: Progress = None) -> None:
             progress("yt-dlp update skipped (offline or unavailable).")
 
 
+def _qt_selftest() -> None:
+    """Verify the Qt GUI stack imports and renders, offscreen.
+
+    Imports PySide6 lazily so ``import bootstrap`` stays Qt-free. Reuses an
+    existing QApplication when there is one (e.g. under pytest) and only
+    then forces the offscreen platform for a fresh one. Checks that the
+    Fluent download icon's SVG resource actually resolves and that a real
+    grab is produced — rendering can succeed with a missing resource, so
+    the resource and the pixmap are asserted, not just constructed. Raises
+    on any failure; ``selftest`` turns that into the release gate's verdict.
+    """
+    from PySide6.QtCore import QSize
+    from PySide6.QtWidgets import QApplication
+
+    if QApplication.instance() is None:
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        QApplication([])
+
+    from qfluentwidgets import FluentIcon, FluentWindow, PrimaryPushButton
+
+    icon = FluentIcon.DOWNLOAD.icon()
+    if icon.isNull() or icon.pixmap(QSize(16, 16)).isNull():
+        raise RuntimeError(
+            "the Fluent download icon resource did not resolve")
+
+    window = FluentWindow()
+    button = PrimaryPushButton(FluentIcon.DOWNLOAD, "selftest")
+    pixmap = button.grab()
+    if pixmap.isNull():
+        raise RuntimeError("grabbing the push button produced no pixmap")
+    del window, button
+
+
 def selftest() -> int:
     """Verify the frozen bundle collected everything, WITHOUT network/download.
 
     Returns 0 on success, nonzero on failure. Used as the CI gate (Part D).
+    The Qt check is the likeliest packaging failure after trimming Qt
+    modules (missing plugins or qfluentwidgets resources), so it gates too.
     """
     try:
         set_browser_env()
+        ensure_browser_dir()  # a filesystem failure here is reported, not fatal
         ff = ffmpeg_path()
         if not ff or not os.path.exists(ff):
             print("SELFTEST FAIL: ffmpeg missing")
@@ -236,8 +286,15 @@ def selftest() -> int:
         _driver_cmd()  # locate the Playwright driver
         import yt_dlp  # noqa: F401
         import crawl4ai  # noqa: F401
-        print("SELFTEST OK")
-        return 0
     except Exception as exc:  # pragma: no cover - failure path
         print(f"SELFTEST FAIL: {exc}")
         return 1
+
+    try:
+        _qt_selftest()
+    except Exception as exc:  # pragma: no cover - failure path
+        print(f"SELFTEST FAIL: qt: {exc}")
+        return 3
+
+    print("SELFTEST OK")
+    return 0

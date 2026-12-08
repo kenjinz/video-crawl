@@ -1,5 +1,7 @@
 # Video Auto-Downloader
 
+![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)
+
 A Python desktop tool that automatically downloads videos from any listing page using **yt-dlp**. It opens a real Chrome browser, discovers video links, and downloads each video sequentially — no IDM required.
 
 ---
@@ -7,7 +9,7 @@ A Python desktop tool that automatically downloads videos from any listing page 
 ## Legal / Responsible use
 
 This is a **general-purpose** video downloader. It is provided as free,
-open-source software under the [MIT License](LICENSE) — **"as is", without
+open-source software under **[GPLv3](LICENSE)** — **"as is", without
 warranty of any kind**.
 
 **You are solely responsible for how you use it.** Downloading content may be
@@ -47,8 +49,8 @@ site names in examples are placeholders (e.g. `example-site.com`).
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│                    Tkinter GUI (app.py)                  │
-│         [URL input] [Download Path] [Start] [Stop]      │
+│          PySide6 / Fluent GUI (app.py)                  │
+│      [URL + history] [Save to] [Download / Stop]        │
 └──────────────────────────┬──────────────────────────────┘
                            │ (background thread)
                            ▼
@@ -110,7 +112,8 @@ site names in examples are placeholders (e.g. `example-site.com`).
 
 ```
 video-crawl/
-├── app.py              # Main entry point, Tkinter GUI
+├── app.py              # Main entry point, PySide6 / Fluent Widgets GUI
+├── ui/                 # GUI package (pages, dialogs, worker bridge, pure logic)
 ├── browser.py          # Playwright browser launch with optional AdGuard extension
 ├── discoverer.py       # Video link detection on a listing page
 ├── player.py           # Multi-strategy video playback trigger (fallback path only)
@@ -195,16 +198,18 @@ python app.py
 
 ### GUI Controls
 
+The window is a Fluent-style app with a left navigation rail: **Download**
+(the main page), **Activity** (the log) and **Settings**.
+
 | Control                  | Description                                                                              |
 | ------------------------ | ---------------------------------------------------------------------------------------- |
-| **URL field**            | Paste the listing page URL (e.g. `https://some-page.com/video-category/amv/`)            |
-| **Download Location**    | Local folder where videos will be saved                                                  |
-| **Enable pagination**    | Tick to process multiple pages                                                           |
-| **Start / End page**     | Page range (e.g. 1 to 5 = 50 videos at 10/page)                                          |
-| **Page selector**        | CSS selector for pagination links (not needed for URL-template sites like some-page.com) |
-| **▶ Start Download All** | Discover videos and start sequential download                                            |
-| **■ Stop**               | Stop after the current video finishes                                                    |
-| **⚙ Settings**           | Configure download folder, yt-dlp format string, AdGuard path, timeouts                  |
+| **URL field**            | Paste the listing page URL (e.g. `https://some-page.com/video-category/amv/`); the dropdown lists previously used URLs, each with a ✕ that forgets it |
+| **Save to**              | Local folder where videos are saved (folder button picks it)                            |
+| **Up to title / Page range** | Mode switch: stop at a title (everyday), or download pages From N to M                 |
+| **Title to stop at**     | Part of the video title to stop at; the saved checkpoint fills it automatically          |
+| **From / To page**       | Page range (e.g. 1 to 1 = just this page; 1 to 5 = 50 videos at 10/page)                 |
+| **⬇ Download / ■ Stop**  | The one action button: starts a run, becomes Stop while it runs                         |
+| **⚙ Settings page**      | Chrome profile, AdGuard path, yt-dlp format, timeouts — edits save immediately           |
 
 ---
 
@@ -212,10 +217,11 @@ python app.py
 
 For listing pages with multiple pages (e.g. 10 videos/page × 5 pages = 50 videos):
 
-1. Check **Enable pagination**
-2. Set **Start page** and **End page**
-3. Click **▶ Start Download All**
+1. Switch the Download page to **Page range**
+2. Set **From** and **To**
+3. Click **Download**
 
+From 1 to 1 downloads just this page; 1 to 5 follows the pagination links.
 The tool supports two navigation modes, chosen automatically per site:
 
 **URL-template mode** (some-page.com and similar `/page/N/` sites):
@@ -227,7 +233,7 @@ The tool supports two navigation modes, chosen automatically per site:
 **Link-click mode** (other sites):
 
 - Finds the page number link in the DOM and clicks it
-- Configure via the **Page selector** field in the UI, or `page_number_selector` in the site profile
+- Configure via the **Fallback page selector** field in Settings (Advanced), or `page_number_selector` in the site profile
 
 ### `config.json` example
 
@@ -330,9 +336,9 @@ Notes:
 - Sites with a specific profile (e.g. the built-in `/video-category/` ViewTube
   profile used by example-site) are **never** affected — they use their profile
   exactly as before.
-- The **"Download up to title"** (marker-range) mode is currently scoped to the
+- The **"Up to title"** (marker-range) mode is currently scoped to the
   ViewTube/`/video-category/` layout; auto-derivation powers the normal
-  "Start Download All" + pagination flow on new sites.
+  Page range + pagination flow on new sites.
 
 ### Remembered marker checkpoints
 
@@ -388,8 +394,12 @@ Stop is checked between videos. The current download will finish before stopping
 
 ### `app.py` — GUI & Threading
 
-- Tkinter on main thread; downloads in a background thread via `asyncio.new_event_loop()`
-- Thread-safe logging via `queue.Queue`; main thread polls every 100ms
+- PySide6 + Fluent Widgets on the main thread; downloads run in a background
+  thread via `asyncio.new_event_loop()`
+- A Qt signal bridge (`ui/worker_bridge.py`) delivers worker log lines and
+  results to the UI thread; no polling queue
+- Pure UI logic (result texts, problem-line detection, run-status rules) lives
+  in `ui/logic.py` with no Qt import
 
 ### `browser.py` — Browser Launch
 
@@ -503,5 +513,7 @@ builds and uploads the zip as a workflow artifact **without** creating a Release
 
 ## License
 
-[MIT](LICENSE) © 2026 kenjinz. Provided "as is", without warranty. See
+[GPLv3](LICENSE) © 2026 kenjinz. Provided "as is", without warranty. See
 [Legal / Responsible use](#legal--responsible-use).
+
+Versions up to v0.1.0 were released under the MIT License.
