@@ -3,7 +3,7 @@
 A general-purpose desktop video downloader (Windows). See the
 [Legal / Responsible use](https://github.com/kenjinz/video-crawl#legal--responsible-use)
 section — you are responsible for respecting each site's terms of service and
-copyright. Provided as-is, no warranty (MIT).
+copyright. Provided as-is, no warranty (GPLv3).
 
 ### Download & run
 
@@ -34,5 +34,14 @@ Get-FileHash .\VideoAutoDownloader-<version>.zip -Algorithm SHA256
 ```
 
 Compare the printed hash with the contents of the `.sha256` file.
+
+### Source code (GPLv3)
+
+This application is free software under **GPLv3**; the license text ships
+inside the app folder (`_internal\LICENSE`). This build was produced from the
+source at the Git tag **v&lt;version&gt;** of
+[kenjinz/video-crawl](https://github.com/kenjinz/video-crawl) — check out that
+tag and run `.\build.ps1` with the repository's `requirements.txt` to rebuild
+the same bundle yourself.
 
 ---
