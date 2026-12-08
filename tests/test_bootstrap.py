@@ -367,6 +367,9 @@ def test_selftest_ok(monkeypatch, tmp_path):
     monkeypatch.setattr(bootstrap, "set_browser_env", mock.Mock())
     monkeypatch.setattr(bootstrap, "ffmpeg_path", lambda: str(ff))
     monkeypatch.setattr(bootstrap, "_driver_cmd", lambda: ["node.exe", "cli.js"])
+    # The Qt check (added by the redesign) is exercised separately; keep this
+    # test on the non-Qt selftest logic so it stays fast and headless-safe.
+    monkeypatch.setattr(bootstrap, "_qt_selftest", lambda: None, raising=False)
     assert bootstrap.selftest() == 0
 
 
@@ -385,6 +388,62 @@ def test_version_is_semver_shaped():
     import version
     assert isinstance(version.__version__, str)
     assert _re.match(r"^\d+\.\d+\.\d+$", version.__version__), version.__version__
+
+
+# --------------------------------------------------------------------------
+# Qt selftest (AC 34, redesign)
+# --------------------------------------------------------------------------
+
+def test_qt_selftest_succeeds_offscreen():
+    # The real Qt check runs in a fresh, bounded subprocess on the offscreen
+    # platform, constructs a FluentWindow + PrimaryPushButton and renders it.
+    # A no-op stand-in could not pass this.
+    import subprocess
+    code = (
+        "import bootstrap; bootstrap._qt_selftest(); "
+        "from PySide6.QtWidgets import QApplication; "
+        "print('PLATFORM', QApplication.instance().platformName())"
+    )
+    env = dict(os.environ)
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    proc = subprocess.run(
+        [sys.executable, "-c", code], cwd=repo_root, env=env,
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "PLATFORM offscreen" in proc.stdout
+
+
+def test_selftest_returns_3_when_qt_check_raises(monkeypatch, tmp_path, capsys):
+    ff = tmp_path / "ffmpeg.exe"
+    ff.write_bytes(b"x")
+    monkeypatch.setattr(bootstrap, "set_browser_env", mock.Mock())
+    monkeypatch.setattr(bootstrap, "ffmpeg_path", lambda: str(ff))
+    monkeypatch.setattr(bootstrap, "_driver_cmd", lambda: ["node.exe", "cli.js"])
+    monkeypatch.setattr(
+        bootstrap, "_qt_selftest",
+        mock.Mock(side_effect=RuntimeError("missing plugin")))
+    assert bootstrap.selftest() == 3
+    assert "SELFTEST FAIL: qt: missing plugin" in capsys.readouterr().out
+
+
+def test_import_bootstrap_loads_no_pyside6():
+    import subprocess
+    code = (
+        "import bootstrap; import sys; "
+        "bad = [m for m in sys.modules "
+        "if m.startswith(('PySide6', 'qfluentwidgets'))]; "
+        "print(bad); sys.exit(bool(bad))"
+    )
+    env = dict(os.environ)
+    env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    proc = subprocess.run(
+        [sys.executable, "-c", code], cwd=repo_root, env=env,
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 if __name__ == "__main__":
