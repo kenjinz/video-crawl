@@ -344,7 +344,7 @@ def test_ac10_valid_title_run(window):
     assert window.save_config_calls
     assert window.ensure_download_dir_calls
     window.worker.start_marker.assert_called_once_with(
-        1, "https://example.com/a/", "Episode", window.config)
+        1, "https://example.com/a/", "Episode", window.config, exact=True)
     assert page.status() == L.STAGE_SEARCHING_TITLE
     assert page.action_button.text() == "Stop"
     assert page.progress_bar.isVisible()
@@ -871,7 +871,7 @@ def test_real_worker_delivers_to_mainwindow_on_gui_thread(
         def __init__(self, config, log):
             self._log = log
 
-        async def run(self, url, title):
+        async def run(self, url, title, exact=True):
             self._log("scanning")
             await asyncio.sleep(0.01)
             return complete_summary()
@@ -896,3 +896,44 @@ def test_real_worker_delivers_to_mainwindow_on_gui_thread(
     assert all(thread == gui_thread for _, thread in scanning), (
         f"worker log delivered off the GUI thread: {scanning}")
     assert win.config["marker_checkpoints"][URL] == CHECKPOINT
+
+
+# ---------------------------------------------------------------------------
+# Exact title checkbox (filename matching)
+# ---------------------------------------------------------------------------
+
+_TITLE_HINT = "Newer videos only. The matching title is skipped."
+
+
+def test_exact_title_checked_by_default(window):
+    page = window.download_page
+    assert page.exact_title() is True
+    assert page.exact_title_check.text() == "Exact title"
+    assert page._title_hint.text() == _TITLE_HINT
+
+
+def test_unticking_exact_title_changes_hint(window):
+    page = window.download_page
+    page.exact_title_check.setChecked(False)
+    assert page.exact_title() is False
+    assert page._title_hint.text() == L.FILENAME_MATCH_HINT
+    page.exact_title_check.setChecked(True)
+    assert page._title_hint.text() == _TITLE_HINT
+
+
+def test_title_run_passes_exact_flag(window):
+    page = window.download_page
+    page.set_url_text("example.com/a/")
+    page.title_edit.setText("Author - Episode.mp4")
+    page.exact_title_check.setChecked(False)
+
+    assert window.start_run() is True
+
+    window.worker.start_marker.assert_called_once_with(
+        1, "https://example.com/a/", "Author - Episode.mp4", window.config,
+        exact=False)
+
+
+def test_exact_title_not_persisted(window):
+    window.download_page.exact_title_check.setChecked(False)
+    assert not any("exact" in key for key in window.config)

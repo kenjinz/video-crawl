@@ -44,6 +44,11 @@ NO_RESULT_TEXT = "Ended with no result. See Activity."
 URL_MISSING_TEXT = "Please enter a URL to process."
 TITLE_MISSING_TEXT = "Enter part of the title of the video to stop at."
 NO_CHECKPOINT_TEXT = "No saved checkpoint for this URL"
+TITLE_HINT_TEXT = "Newer videos only. The matching title is skipped."
+FILENAME_MATCH_HINT = (
+    'Matching as a file name: brackets, punctuation and ".mp4" are ignored.')
+# Added to a not-found line when the run matched the exact title.
+FILENAME_RETRY_HINT = " Copied from a file name? Untick Exact title."
 DEFAULT_YTDLP_FORMAT = "bv*+ba/b"
 
 # Mode switch route keys; also RunState.kind.
@@ -189,13 +194,17 @@ def marker_result_text(summary: dict) -> str:
         return f"Finished: {counts}"
     if reason == "stopped":
         return f"Stopped: {unfinished_counts}"
-    if reason == "cap_reached":
-        return f"Title not found in {pages} pages (search limit)."
-    if reason == "empty_page":
-        return f"Title not found; listing ended at page {pages}."
     if reason == "render_failed":
         return "Search failed: a page did not load."
-    return "Title not found. Nothing downloaded."
+    if reason == "cap_reached":
+        text = f"Title not found in {pages} pages (search limit)."
+    elif reason == "empty_page":
+        text = f"Title not found; listing ended at page {pages}."
+    else:
+        text = "Title not found. Nothing downloaded."
+    if summary.get("exact_match") is True:
+        text += FILENAME_RETRY_HINT
+    return text
 
 
 def marker_failures_message(failures: list, checkpoint_saved: bool) -> str | None:

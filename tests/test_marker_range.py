@@ -749,3 +749,74 @@ async def test_cli_dry_run_reports_not_found():
         rc = await series_downloader._run(args)
     assert rc == 1
     assert "NOT found" in buf.getvalue()
+
+
+# --------------------------------------------------------------------------- #
+# Filename (non-exact) matching
+# --------------------------------------------------------------------------- #
+
+from marker_range import loose_key  # noqa: E402
+
+
+def test_loose_key_reduces_label_and_filename_to_same_key():
+    assert loose_key("[Crimson Rhythm] Smile: Part 2?") == "crimson rhythm smile part 2"
+    assert loose_key("Crimson Rhythm - Smile Part 2.mp4") == "crimson rhythm smile part 2"
+
+
+def test_loose_key_strips_uppercase_extension_and_fullwidth():
+    assert loose_key("【Crimson】Smile（Part 2）.MP4") == "crimson smile part 2"
+
+
+def test_loose_key_keeps_non_latin_letters():
+    assert loose_key("[作者] Tiêu đề 2") == "作者 tiêu đề 2"
+
+
+def test_label_matches_filename_only_when_not_exact():
+    label = '[Crimson Rhythm] Smile: Part 2?'
+    name = "Crimson Rhythm - Smile Part 2.mp4"
+    assert not label_matches(label, name)
+    assert label_matches(label, name, exact=False)
+
+
+def test_label_matches_loose_still_matches_checkpoint_label():
+    label = "[Crimson Rhythm] Porcelain Smile"
+    assert label_matches(label, label, exact=False)
+
+
+def test_label_matches_loose_empty_key_never_matches():
+    assert not label_matches("[A] B", "[] .mp4", exact=False)
+
+
+async def test_scan_finds_filename_query_only_when_not_exact():
+    render = _pages([
+        ("a", "[X] Alpha"), ("b", "[Y] Bravo: Part 2?"), ("c", "[Z] Charlie")])
+    query = "Y - Bravo Part 2.mp4"
+    with mock.patch("marker_range.render_page", render):
+        exact = await _downloader().scan(_LISTING, query, max_pages=1)
+        loose = await _downloader().scan(_LISTING, query, max_pages=1, exact=False)
+    assert not exact.matched
+    assert loose.matched
+    assert loose.marker.title == "Bravo: Part 2?"
+    assert [c.title for c in loose.to_download] == ["Alpha"]
+
+
+@pytest.mark.parametrize("exact", [True, False])
+async def test_run_summary_reports_exact_match(exact):
+    render = _pages([("a", "[X] Alpha")])
+    with mock.patch("marker_range.render_page", render):
+        summary = await _run_downloader().run(
+            _LISTING, "alpha", max_pages=1, exact=exact)
+    assert summary["exact_match"] is exact
+
+
+@pytest.mark.parametrize("label", [
+    "[AC/DC] Live: Part2",
+    "[Crimson] Smile:Part 2",
+    '[Q] "Quoted"?Title',
+    "[Crimson Rhythm] Smile: Part 2?",
+])
+def test_saved_filename_matches_its_card_when_not_exact(label):
+    """The file name safe_filename gives a card always matches that card."""
+    author, title = split_label(label)
+    name = safe_filename(author, title)
+    assert label_matches(label, name, exact=False)

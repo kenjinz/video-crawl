@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QFormLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
-    BodyLabel, CardWidget, CaptionLabel, EditableComboBox, FluentIcon,
+    BodyLabel, CardWidget, CaptionLabel, CheckBox, EditableComboBox, FluentIcon,
     IndeterminateProgressBar, LineEdit, MenuAnimationType, PrimaryPushButton,
     RoundMenu, SegmentedWidget, SpinBox, StrongBodyLabel, ToolButton,
     TransparentToolButton, isDarkTheme,
@@ -191,11 +191,15 @@ class DownloadPage(QWidget):
         self.title_warning = CaptionLabel("", self.title_panel)
         self.title_warning.setObjectName("titleWarning")
         self.title_warning.hide()
+        # Ticked on every launch, never saved: unticking is a one-off
+        # recovery step (paste a downloaded file's name).
+        self.exact_title_check = CheckBox("Exact title", self.title_panel)
+        self.exact_title_check.setObjectName("exactTitleCheck")
+        self.exact_title_check.setChecked(True)
         self.checkpoint_label = CaptionLabel(
             logic.NO_CHECKPOINT_TEXT, self.title_panel)
         self.checkpoint_label.setObjectName("checkpointLabel")
-        title_hint = CaptionLabel(
-            "Newer videos only. The matching title is skipped.", self.title_panel)
+        title_hint = CaptionLabel(logic.TITLE_HINT_TEXT, self.title_panel)
         title_hint.setWordWrap(True)
         self._title_hint = title_hint
 
@@ -243,6 +247,7 @@ class DownloadPage(QWidget):
         combo.installEventFilter(self)
         self.title_edit.textEdited.connect(
             lambda _text: self.show_title_warning(""))
+        self.exact_title_check.toggled.connect(self._on_exact_title_toggled)
         self.from_spin.valueChanged.connect(self._on_from_changed)
         self.action_button.clicked.connect(self.action_clicked.emit)
         self.mode_switch.addItem(
@@ -283,6 +288,7 @@ class DownloadPage(QWidget):
         title_layout.setSpacing(8)
         title_layout.addWidget(self.title_edit)
         title_layout.addWidget(self.title_warning)
+        title_layout.addWidget(self.exact_title_check)
         title_layout.addWidget(self.checkpoint_label)
         title_layout.addWidget(self._title_hint)
         what_layout.addWidget(self.title_panel)
@@ -340,7 +346,8 @@ class DownloadPage(QWidget):
         QWidget.setTabOrder(self.save_to_button, title_item)
         QWidget.setTabOrder(title_item, range_item)
         QWidget.setTabOrder(range_item, self.title_edit)
-        QWidget.setTabOrder(self.title_edit, self.from_spin)
+        QWidget.setTabOrder(self.title_edit, self.exact_title_check)
+        QWidget.setTabOrder(self.exact_title_check, self.from_spin)
         QWidget.setTabOrder(self.from_spin, self.to_spin)
         QWidget.setTabOrder(self.to_spin, self.action_button)
 
@@ -410,6 +417,14 @@ class DownloadPage(QWidget):
 
     def title_text(self) -> str:
         return self.title_edit.text()
+
+    def exact_title(self) -> bool:
+        """False: match the title as a downloaded file name."""
+        return self.exact_title_check.isChecked()
+
+    def _on_exact_title_toggled(self, checked: bool) -> None:
+        self._title_hint.setText(
+            logic.TITLE_HINT_TEXT if checked else logic.FILENAME_MATCH_HINT)
 
     def display_checkpoint(self, label: str) -> None:
         """Show a saved checkpoint in the title field and the tag under it.

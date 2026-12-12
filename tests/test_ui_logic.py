@@ -270,6 +270,36 @@ def test_marker_result_text_branches(s, expected):
     assert L.marker_result_text(s) == expected
 
 
+@pytest.mark.parametrize("s,base", [
+    (summary(matched=False, reason="cap_reached", pages_scanned=3),
+     "Title not found in 3 pages (search limit)."),
+    (summary(matched=False, reason="empty_page", pages_scanned=3),
+     "Title not found; listing ended at page 3."),
+    (summary(matched=False, reason="not_found"),
+     "Title not found. Nothing downloaded."),
+])
+def test_marker_not_found_suggests_filename_only_in_exact_mode(s, base):
+    assert L.marker_result_text({**s, "exact_match": True}) == (
+        base + L.FILENAME_RETRY_HINT)
+    assert L.marker_result_text({**s, "exact_match": False}) == base
+
+
+@pytest.mark.parametrize("s", [
+    summary(matched=False, reason="stopped", completed=1, skipped=2, total=3),
+    summary(matched=False, reason="render_failed"),
+    summary(completed=2, total=2),
+])
+def test_filename_hint_never_on_other_outcomes(s):
+    assert L.FILENAME_RETRY_HINT not in L.marker_result_text(
+        {**s, "exact_match": True})
+
+
+def test_filename_hint_copy():
+    assert L.FILENAME_RETRY_HINT == " Copied from a file name? Untick Exact title."
+    assert L.FILENAME_MATCH_HINT == (
+        'Matching as a file name: brackets, punctuation and ".mp4" are ignored.')
+
+
 # ---------------------------------------------------------------------------
 # marker_failures_message (AC 19 wording)
 # ---------------------------------------------------------------------------
