@@ -67,10 +67,10 @@ class DownloadWorker:
             daemon=True).start()
 
     def start_marker(self, run_id: int, url: str, title: str,
-                     config: dict) -> None:
+                     config: dict, exact: bool = True) -> None:
         self._running = True
         threading.Thread(
-            target=self._run_marker, args=(run_id, url, title, config),
+            target=self._run_marker, args=(run_id, url, title, config, exact),
             daemon=True).start()
 
     def request_stop(self) -> bool:
@@ -155,12 +155,12 @@ class DownloadWorker:
             raise flow_error
 
     def _run_marker(self, run_id: int, url: str, title: str,
-                    config: dict) -> None:
+                    config: dict, exact: bool = True) -> None:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
             loop.run_until_complete(
-                self._async_marker(run_id, url, title, config))
+                self._async_marker(run_id, url, title, config, exact))
         except Exception as e:  # noqa: BLE001 - the run must still finish
             self._log(f"ERROR: {e}")
         finally:
@@ -169,14 +169,14 @@ class DownloadWorker:
             self.bridge.finished.emit(run_id)
 
     async def _async_marker(self, run_id: int, url: str, title: str,
-                            config: dict) -> None:
+                            config: dict, exact: bool = True) -> None:
         """The marker flow: crawl4ai self-manages its browser, no manager."""
         self.bridge.stage.emit(run_id, logic.STAGE_SEARCHING_TITLE)
         with self._lock:
             self._marker_dl = MarkerRangeDownloader(config, self._log)
             marker_dl = self._marker_dl
         try:
-            summary = await marker_dl.run(url, title)
+            summary = await marker_dl.run(url, title, exact=exact)
             self.bridge.marker_result.emit(run_id, url, summary)
         finally:
             with self._lock:

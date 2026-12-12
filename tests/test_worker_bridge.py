@@ -89,10 +89,13 @@ class FakeOrchestrator:
 
 
 class FakeMarker:
+    exact_calls = []
+
     def __init__(self, config, log):
         self._log = log
 
-    async def run(self, url, title):
+    async def run(self, url, title, exact=True):
+        FakeMarker.exact_calls.append(exact)
         await asyncio.sleep(0.05)
         return {"matched": True, "reason": "matched", "completed": 1,
                 "failed": 0, "skipped": 0, "total": 1, "failures": [],
@@ -143,6 +146,19 @@ def test_ac23_marker_delivers_on_gui_thread(qtbot, bridge_recorder, monkeypatch)
     assert recorder.marker_results[0][3]["matched"] is True
 
 
+@pytest.mark.parametrize("exact", [True, False])
+def test_marker_run_passes_exact_flag(qtbot, bridge_recorder, monkeypatch, exact):
+    bridge, _recorder = bridge_recorder
+    monkeypatch.setattr(wb, "MarkerRangeDownloader", FakeMarker)
+    monkeypatch.setattr(FakeMarker, "exact_calls", [])
+    worker = wb.DownloadWorker(bridge)
+
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        worker.start_marker(1, URL, "Episode", {}, exact=exact)
+
+    assert FakeMarker.exact_calls == [exact]
+
+
 def test_ac23_exception_logs_error_and_still_finishes(
         qtbot, bridge_recorder, monkeypatch):
     bridge, recorder = bridge_recorder
@@ -151,7 +167,7 @@ def test_ac23_exception_logs_error_and_still_finishes(
         def __init__(self, config, log):
             self._log = log
 
-        async def run(self, url, title):
+        async def run(self, url, title, exact=True):
             await asyncio.sleep(0.05)
             raise RuntimeError("boom")
 
@@ -223,7 +239,7 @@ def test_ac24_request_stop_true_while_backend_exists(qtbot, monkeypatch):
         def request_stop(self):
             self.stopped += 1
 
-        async def run(self, url, title):
+        async def run(self, url, title, exact=True):
             backend_ready.set()
             for _ in range(500):
                 if release.is_set():

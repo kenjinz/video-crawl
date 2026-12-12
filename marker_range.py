@@ -10,6 +10,7 @@ the :class:`MarkerRangeDownloader` orchestrator. See
 import asyncio
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import List, Optional
 from urllib.parse import urlparse
@@ -43,12 +44,39 @@ def split_label(label: str) -> tuple[str, str]:
     return "", label
 
 
-def label_matches(card_label: str, query: str) -> bool:
-    """Case- and whitespace-insensitive substring test of ``query`` in the full
-    card label (author + title)."""
+_MP4_SUFFIX_RE = re.compile(r"\.mp4\s*$", re.IGNORECASE)
+_NON_WORD_RE = re.compile(r"[\W_]+")
+
+
+def loose_key(text: str) -> str:
+    """Reduce a card label or a downloaded file name to a comparable key.
+
+    Drops a trailing ``.mp4``, folds look-alike characters (NFKC: full-width
+    brackets, colons...), lowercases, and turns every run of non letters /
+    digits into one space. ``[A] B: C?`` and ``A - B C.mp4`` (the name
+    :func:`safe_filename` gives it) both become ``a b c``.
+    """
+    text = _MP4_SUFFIX_RE.sub("", text or "")
+    # Delete (not space out) what safe_filename deletes, so "[AC/DC] X:Y"
+    # and its file "ACDC - XY.mp4" reduce to the same key.
+    text = _ILLEGAL_RE.sub("", text)
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return _NON_WORD_RE.sub(" ", text).strip()
+
+
+def label_matches(card_label: str, query: str, exact: bool = True) -> bool:
+    """Substring test of ``query`` in the full card label (author + title).
+
+    ``exact`` (default): case- and whitespace-insensitive only. Otherwise both
+    sides go through :func:`loose_key`, so a pasted download file name
+    matches its card; a query with no letters or digits never matches.
+    """
     if not query:
         return False
-    return normalize(query) in normalize(card_label)
+    if exact:
+        return normalize(query) in normalize(card_label)
+    key = loose_key(query)
+    return bool(key) and key in loose_key(card_label)
 
 
 _PAGE_SUFFIX_RE = re.compile(r"page/\d+/")
@@ -177,7 +205,8 @@ class MarkerRangeDownloader:
         return int(self.config.get("marker_scan_max_pages", 50))
 
     async def scan(self, category_url: str, query: str,
-                   max_pages: Optional[int] = None) -> MarkerScanResult:
+                   max_pages: Optional[int] = None,
+                   exact: bool = True) -> MarkerScanResult:
         """Scan pages 1..max_pages for ``query``; collect cards strictly before
         the first (newest) match. Returns a :class:`MarkerScanResult`.
 
@@ -225,7 +254,7 @@ class MarkerRangeDownloader:
                     False, None, [], pages_scanned, "empty_page")
 
             for card in cards:
-                if label_matches(card.label, query):
+                if label_matches(card.label, query, exact):
                     self._progress["queued"] = len(to_download)
                     self.log(
                         f"[scan] marker matched on page {n} "
@@ -336,14 +365,15 @@ class MarkerRangeDownloader:
         return summary
 
     async def run(self, category_url: str, query: str,
-                  max_pages: Optional[int] = None) -> dict:
+                  max_pages: Optional[int] = None,
+                  exact: bool = True) -> dict:
         """Scan for the marker, then download the range only if it was found.
 
         Returns a summary dict (``matched``/``completed``/``failed``/…) shaped
         like ``DownloadOrchestrator.run()`` so the GUI can consume it uniformly.
         Fail-closed: no match → nothing is downloaded.
         """
-        scan = await self.scan(category_url, query, max_pages)
+        scan = await self.scan(category_url, query, max_pages, exact)
         if scan.matched:
             self.log(
                 f"Marker matched: '{scan.marker.label}'. "
@@ -352,4 +382,6 @@ class MarkerRangeDownloader:
             self.log(
                 f"Marker '{query}' not found after scanning "
                 f"{scan.pages_scanned} page(s) — downloading nothing.")
-        return await self.download(scan)
+        summary = await self.download(scan)
+        summary["exact_match"] = exact
+        return summary
