@@ -253,7 +253,8 @@ class MainWindow(FluentWindow):
         # config["download_dir"]).
         run_config = copy.deepcopy(self.config)
         if self.current_run.kind == logic.MODE_TITLE:
-            self.worker.start_marker(run_id, url, title, run_config)
+            self.worker.start_marker(
+                run_id, url, title, run_config, exact=page.exact_title())
         else:
             self.worker.start_page_range(run_id, url, run_config)
         return True
