@@ -57,6 +57,9 @@ def loose_key(text: str) -> str:
     :func:`safe_filename` gives it) both become ``a b c``.
     """
     text = _MP4_SUFFIX_RE.sub("", text or "")
+    # Delete (not space out) what safe_filename deletes, so "[AC/DC] X:Y"
+    # and its file "ACDC - XY.mp4" reduce to the same key.
+    text = _ILLEGAL_RE.sub("", text)
     text = unicodedata.normalize("NFKC", text).casefold()
     return _NON_WORD_RE.sub(" ", text).strip()
 

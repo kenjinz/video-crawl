@@ -807,3 +807,16 @@ async def test_run_summary_reports_exact_match(exact):
         summary = await _run_downloader().run(
             _LISTING, "alpha", max_pages=1, exact=exact)
     assert summary["exact_match"] is exact
+
+
+@pytest.mark.parametrize("label", [
+    "[AC/DC] Live: Part2",
+    "[Crimson] Smile:Part 2",
+    '[Q] "Quoted"?Title',
+    "[Crimson Rhythm] Smile: Part 2?",
+])
+def test_saved_filename_matches_its_card_when_not_exact(label):
+    """The file name safe_filename gives a card always matches that card."""
+    author, title = split_label(label)
+    name = safe_filename(author, title)
+    assert label_matches(label, name, exact=False)
