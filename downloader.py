@@ -14,15 +14,17 @@ class YtDlpDownloader:
     Primary path: call download() directly with the video page URL when yt-dlp
     has a native extractor (YouTube, Vimeo, etc.).
 
-    Fallback path: the orchestrator opens a browser tab, finds or sniffs the
-    direct stream URL, then calls download() again with that URL plus captured
-    headers/cookies.
+    Fallback path: the engine's resolver reads the video page headlessly, finds
+    or sniffs the direct stream URL, then calls download() with that URL plus
+    captured headers/cookies.
     """
 
     def __init__(self, config: dict, log_callback=None):
         self.config = config
         self.log = log_callback or print
         self._last_logged_pct = -1
+        # Final path of the last downloaded file (after merging), or "".
+        self.last_filepath = ""
 
     # ------------------------------------------------------------------
     # Public helpers
@@ -67,6 +69,7 @@ class YtDlpDownloader:
             True on success, False on failure.
         """
         self.log(f"  yt-dlp: {url[:80]}...")
+        self.last_filepath = ""
 
         cookie_file: Optional[str] = None
         if cookies:
@@ -99,6 +102,9 @@ class YtDlpDownloader:
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------
+
+    def _post_hook(self, filepath: str) -> None:
+        self.last_filepath = filepath or ""
 
     def _progress_hook(self, d: dict) -> None:
         """yt-dlp progress hook — logs at 10 % intervals."""
@@ -146,6 +152,9 @@ class YtDlpDownloader:
             "merge_output_format": merge_fmt,
             "outtmpl": outtmpl,
             "progress_hooks": [self._progress_hook],
+            # Called with the final path once a file is complete (also when
+            # it already existed), so callers can record the real name.
+            "post_hooks": [self._post_hook],
             "quiet": True,
             "no_warnings": False,
             # 2 minutes of silence = stall; trigger a retry rather than hanging

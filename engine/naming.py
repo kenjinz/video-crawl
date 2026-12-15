@@ -22,12 +22,16 @@ def clean_title(title: str, site_name: str = "") -> str:
     return text
 
 
-def title_to_filename(title: str, ext: str = "mp4") -> str:
-    """A file name for ``title``: legal on Windows, stem at most 150 chars."""
+def title_to_stem(title: str) -> str:
+    """A file-name stem for ``title``: legal on Windows, at most 150 chars."""
     stem = _ILLEGAL_RE.sub(lambda m: " " if m.group().isspace() else "", title or "")
     stem = _SPACES_RE.sub(" ", stem).strip().rstrip(". ")
-    stem = stem[:_MAX_STEM].rstrip(". ") or "video"
-    return f"{stem}.{ext}"
+    return stem[:_MAX_STEM].rstrip(". ") or "video"
+
+
+def title_to_filename(title: str, ext: str = "mp4") -> str:
+    """A file name for ``title``: legal on Windows, stem at most 150 chars."""
+    return f"{title_to_stem(title)}.{ext}"
 
 
 class NameAllocator:
