@@ -111,7 +111,15 @@ def _is_video_link(url: str, base_domain: str, patterns: List[str]) -> bool:
     if parsed.netloc.lower() != base_domain:
         return False
     path = parsed.path.lower()
-    return any(p.lower() in path for p in patterns) if patterns else True
+    if not patterns:
+        return True
+    # The pattern must be followed by something (a slug): "/video/" alone is
+    # the index page, not a video.
+    for pattern in patterns:
+        at = path.find(pattern.lower())
+        if at >= 0 and path[at + len(pattern):].strip("/"):
+            return True
+    return False
 
 
 def _text_candidates(anchor, url: str, soup_links: Dict[int, str]) -> List[str]:

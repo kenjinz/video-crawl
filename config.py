@@ -18,6 +18,7 @@ URL_HISTORY_MAX = 10
 
 DEFAULT_CONFIG = {
     'marker_checkpoints': {},
+    'download_records': {},
     "download_dir": "C:\\Downloads\\Videos",
     "url_history": [],
     "chrome_user_data_dir": "",
@@ -159,6 +160,45 @@ def set_marker_checkpoint(config: dict, url: str, label: str) -> str:
     values[key] = clean
     config['marker_checkpoints'] = values
     return key
+
+
+# Newest downloads kept per listing URL for pasted-file-name lookups (G7a).
+DOWNLOAD_RECORDS_MAX = 5000
+
+
+def record_downloads(config: dict, url: str, pairs: list) -> None:
+    """Remember ``(file_key, card_text)`` pairs for a listing URL.
+
+    ``file_key`` is the downloaded file name reduced by ``loose_key``; the
+    newest ``DOWNLOAD_RECORDS_MAX`` per URL are kept. Bad input is ignored.
+    """
+    key = normalize_marker_checkpoint_url(url)
+    if not key:
+        return
+    current = config.get('download_records')
+    records = dict(current) if isinstance(current, dict) else {}
+    entry = records.get(key)
+    entry = dict(entry) if isinstance(entry, dict) else {}
+    for file_key, card_text in pairs:
+        if not file_key or not card_text:
+            continue
+        entry.pop(file_key, None)          # re-insert as newest
+        entry[file_key] = card_text
+    while len(entry) > DOWNLOAD_RECORDS_MAX:
+        entry.pop(next(iter(entry)))
+    records[key] = entry
+    config['download_records'] = records
+
+
+def recorded_card_text(config: dict, url: str, file_key: str) -> str:
+    """The card text recorded for a downloaded file of this listing, or ''."""
+    key = normalize_marker_checkpoint_url(url)
+    records = config.get('download_records')
+    if not key or not file_key or not isinstance(records, dict):
+        return ''
+    entry = records.get(key)
+    value = entry.get(file_key, '') if isinstance(entry, dict) else ''
+    return value if isinstance(value, str) else ''
 
 
 def get_site_profile(config: dict, url: str) -> dict:

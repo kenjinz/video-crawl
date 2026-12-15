@@ -116,3 +116,13 @@ def test_next_page_js_mentions_number():
     js = next_page_js(3)
     assert "'3'" in js
     assert "rel" in js and "next" in js.lower()
+
+
+def test_bare_index_link_is_not_a_card():
+    html = ('<html><body><a href="/video/">Videos</a>'
+            '<a href="/video/rainy-harbor/"><img alt="Rainy Harbor"></a>'
+            '<a href="/video/paper-lanterns/"><img alt="Paper Lanterns"></a></body></html>')
+    listing = PageResult(url=VT_URL, success=True, status_code=200, html=html,
+                         raw_html=html, markdown="")
+    cards = read_cards(listing, analyze_site(listing, cfg()), 1)
+    assert [c.text for c in cards] == ["Rainy Harbor", "Paper Lanterns"]
