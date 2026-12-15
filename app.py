@@ -334,6 +334,9 @@ class MainWindow(FluentWindow):
             return
         run.has_result = True
         self.record_downloads(results.get("page_url", ""), results.get("downloads"))
+        if results.get("checkpoint_candidate"):
+            self.save_checkpoint(results.get("page_url", ""),
+                                 results["checkpoint_candidate"])
         self.download_page.set_result(
             logic.download_result_text(results, run))
 
@@ -374,7 +377,10 @@ class MainWindow(FluentWindow):
         """Save the run's checkpoint; False when it was not saved."""
         if not marker_run_is_complete(summary):
             return False
-        candidate = summary["checkpoint_candidate"]
+        return self.save_checkpoint(url, summary["checkpoint_candidate"])
+
+    def save_checkpoint(self, url: str, candidate: str) -> bool:
+        """Store ``candidate`` as the URL's title point; False when not saved."""
         updated = dict(self.config)
         key = cfg.set_marker_checkpoint(updated, url, candidate)
         if not key:

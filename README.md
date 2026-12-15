@@ -331,10 +331,15 @@ with the other videos after a failure. The app lists exhausted failures by
 title and reason in a warning, with the detail-page URLs in the log.
 
 When the marker is found and every queued video has either downloaded or
-exhausted its retries, the app saves the newest successful video's full
-**[Author] Title** label. A matched run with no new videos saves the matched
+exhausted its retries, the app saves the newest successful video's card text
+(its title as the listing shows it). A matched run with no new videos saves the matched
 marker's full label. If every queued video fails, the run is stopped, a video
 is skipped, or the marker is unmatched, the previous checkpoint is retained.
+
+**Page range** saves a checkpoint too, so a later **Download up to title** run
+can pick up from it. It saves the first video of page 1, and only when the range
+starts at page 1, the run was not stopped, and every video downloaded. Otherwise
+the previous checkpoint is retained.
 
 Checkpoints are stored per category in the local **config.json**. Selecting the
 same URL later automatically fills **Stop at title**, including after restarting

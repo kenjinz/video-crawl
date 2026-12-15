@@ -31,7 +31,8 @@ class PageRangeRun:
 
     async def run(self, page_url_in: str) -> dict:
         results = {"page_url": page_url_in, "videos_found": 0, "downloaded": [],
-                   "failed": [], "skipped": [], "pages_processed": 0, "downloads": []}
+                   "failed": [], "skipped": [], "pages_processed": 0, "downloads": [],
+                   "checkpoint_candidate": ""}
         pagination = self.config.get("pagination") or {}
         start = max(1, int(pagination.get("start_page", 1)))
         end = max(start, int(pagination.get("end_page", start)))
@@ -65,6 +66,7 @@ class PageRangeRun:
             if start > 1:
                 seen.update(c.detail_url for c in read_cards(first, model, 1))
             previous_first = ""
+            newest = None  # page 1's first video, the title point candidate
             for n in range(start, end + 1):
                 if self._stop:
                     self.log(f"Stopped by user at page {n}")
@@ -78,6 +80,8 @@ class PageRangeRun:
                     self.log(f"Skipping {len(cards) - len(fresh)} video(s) already "
                              "seen on an earlier page.")
                 seen.update(c.detail_url for c in fresh)
+                if n == 1 and fresh:
+                    newest = fresh[0]
                 self.log(f"\n{'=' * 50}\nPAGE {n} of {end}\n{'=' * 50}")
                 await self._download_page(resolver, fresh, results)
                 results["pages_processed"] += 1
@@ -94,6 +98,12 @@ class PageRangeRun:
                         self.log(f"Could not reach page {n + 1}. Stopping pagination.")
                     break
 
+        # Like Download up to title, the title point only moves after a complete
+        # run: from page 1 (else it could move backwards), not stopped, and with
+        # every video downloaded, so nothing newer than it is left behind.
+        if (newest is not None and not self._stop and not results["failed"]
+                and not results["skipped"] and newest.detail_url in results["downloaded"]):
+            results["checkpoint_candidate"] = newest.text
         self._summary(results)
         return results
 

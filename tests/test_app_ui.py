@@ -713,6 +713,38 @@ def test_page_range_result_records_downloads(window):
         "Tin Roof.mp4")) == "Tin Roof"
 
 
+def _range_results(candidate):
+    return {"page_url": URL, "downloaded": ["u"], "failed": [], "skipped": [],
+            "videos_found": 1, "pages_processed": 1, "downloads": [],
+            "checkpoint_candidate": candidate}
+
+
+def test_complete_page_range_saves_checkpoint(window):
+    page = window.download_page
+    page.set_url_text(URL)
+    page.set_mode(L.MODE_RANGE)
+    window.start_run()
+
+    window.bridge.download_result.emit(1, _range_results("Rainy Harbor"))
+
+    assert window.config["marker_checkpoints"][URL] == "Rainy Harbor"
+    assert window.save_config_calls
+    assert page.checkpoint_label.text() == "Saved checkpoint: Rainy Harbor"
+    assert "Saved checkpoint: Rainy Harbor" in window.activity_page.text()
+
+
+def test_page_range_without_candidate_keeps_checkpoint(window):
+    window.config["marker_checkpoints"][URL] = CHECKPOINT
+    page = window.download_page
+    page.set_url_text(URL)
+    page.set_mode(L.MODE_RANGE)
+    window.start_run()
+
+    window.bridge.download_result.emit(1, _range_results(""))
+
+    assert window.config["marker_checkpoints"][URL] == CHECKPOINT
+
+
 def test_first_run_no_longer_touches_adguard(make_window):
     win = make_window()
     assert "AdGuard" not in win.activity_page.text()

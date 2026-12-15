@@ -166,3 +166,36 @@ async def test_stop_while_clicking_to_from_page_stops_quickly():
     results = await runner.run(CLICK)
     assert clicked == [2]
     assert FakeResolver.fetched == [] and results["pages_processed"] == 0
+
+
+# --- Title point (checkpoint) after a complete run ----------------------------
+
+async def test_complete_run_from_page_1_offers_newest_title_as_checkpoint():
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID),
+                       GRID_P2: fixture_page("grid/list_p2.html", GRID_P2)})
+    _, results = await run(run_config(1, 2), GRID)
+    assert results["checkpoint_candidate"] == "Blue Hour: A Walk"
+
+
+async def test_no_checkpoint_when_a_video_failed():
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID)})
+    FakeResolver.reset(fail={"http://127.0.0.1:8000/watch/late-tram"})
+    _, results = await run(run_config(1, 1), GRID)
+    assert results["checkpoint_candidate"] == ""
+
+
+async def test_no_checkpoint_when_stopped():
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID)})
+    runner = PageRangeRun(run_config(1, 1), lambda _m: None,
+                          session_cls=FakeSession, resolver_cls=FakeResolver)
+    FakeResolver.on_fetch = lambda card: runner.request_stop()
+    results = await runner.run(GRID)
+    assert results["checkpoint_candidate"] == ""
+
+
+async def test_no_checkpoint_when_range_starts_after_page_1():
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID),
+                       GRID_P2: fixture_page("grid/list_p2.html", GRID_P2)})
+    _, results = await run(run_config(2, 2), GRID)
+    assert len(results["downloaded"]) == 2
+    assert results["checkpoint_candidate"] == ""
