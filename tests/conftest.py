@@ -203,3 +203,31 @@ def make_window(qtbot, fake_worker, sample_config, monkeypatch):
 def window(make_window):
     """A shown MainWindow built on the sample config with a fake worker."""
     return make_window()
+
+
+# --- local fixture web server (engine integration tests) -------------------
+
+import functools
+import http.server
+import threading
+from pathlib import Path as _Path
+
+_SITES_DIR = _Path(__file__).parent / "fixtures" / "sites"
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):  # keep test output clean
+        pass
+
+
+@pytest.fixture(scope="session")
+def site_server():
+    """Serve tests/fixtures/sites on 127.0.0.1; yields the base URL."""
+    handler = functools.partial(_QuietHandler, directory=str(_SITES_DIR))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
