@@ -73,3 +73,14 @@ async def test_render_detail_captures_media_after_play(site_server):
     assert page.success
     assert any(e.get("url", "").endswith("/playonly/night-bus_720p.mp4") for e in events)
     assert isinstance(cookies, list)
+
+
+def test_error_status_page_is_a_failed_render():
+    from analyzer.crawl import PageResult
+    from engine.session import _reject_error_status
+    page = PageResult(url="http://127.0.0.1:8000/latest?page=99", success=True,
+                      status_code=404, html="<a href='/watch/x'>x</a>", raw_html="", markdown="")
+    failed = _reject_error_status(page)
+    assert failed.success is False and "404" in failed.error
+    ok = PageResult(url="u", success=True, status_code=200, html="", raw_html="", markdown="")
+    assert _reject_error_status(ok) is ok

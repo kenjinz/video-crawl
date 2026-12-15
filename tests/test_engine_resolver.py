@@ -44,6 +44,7 @@ class FakeSession:
 class FakeDownloader:
     native = False
     ok = True
+    fail_urls = set()
     calls = []
 
     def __init__(self, config, log=None):
@@ -60,11 +61,12 @@ class FakeDownloader:
             self.last_filepath = self.config["outtmpl"].replace("%(ext)s", "mp4")
         else:
             self.last_filepath = os.path.join("D:/dl", "Yt Title.mp4")
-        return self.ok
+        return self.ok and url not in FakeDownloader.fail_urls
 
 
 def _resolver(session, native=False, ok=True, names=None):
     FakeDownloader.native, FakeDownloader.ok, FakeDownloader.calls = native, ok, []
+    FakeDownloader.fail_urls = set()
     config = {"download_dir": "D:/dl"}
     return VideoResolver(session, config, lambda _m: None, names or NameAllocator(),
                          downloader_cls=FakeDownloader)
@@ -147,3 +149,18 @@ async def test_percent_in_title_is_escaped_for_ytdlp():
     html = DIRECT.replace("Rainy Harbor - Example Site", "100% Pure")
     await _resolver(FakeSession(html=html)).fetch(card())
     assert FakeDownloader.calls[0]["outtmpl"] == os.path.join("D:/dl", "100%% Pure.%(ext)s")
+
+
+async def test_failed_direct_link_falls_back_to_playback_capture():
+    events = [
+        {"event_type": "request", "url": "https://cdn.example-site.com/rh_720p.mp4", "headers": {}},
+        {"event_type": "response", "url": "https://cdn.example-site.com/rh_720p.mp4",
+         "status": 200, "headers": {"content-type": "video/mp4"}},
+    ]
+    session = FakeSession(events=events)
+    resolver = _resolver(session)
+    FakeDownloader.fail_urls = {"https://example-site.com/media/rh.mp4"}
+    outcome = await resolver.fetch(card())
+    assert [c["url"] for c in FakeDownloader.calls] == [
+        "https://example-site.com/media/rh.mp4", "https://cdn.example-site.com/rh_720p.mp4"]
+    assert outcome == Outcome(ok=True, filename="Rainy Harbor.mp4", reason="")

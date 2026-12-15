@@ -33,6 +33,7 @@ class FakeSession:
     clicks: dict = {}
     rendered: list = []
     on_render = None          # optional callback(url), e.g. to press Stop
+    on_click = None           # optional callback(n)
 
     def __init__(self, config, log=None):
         self.user_agent = "UA-test"
@@ -50,12 +51,14 @@ class FakeSession:
         return FakeSession.pages.get(url) or failed_page(url)
 
     async def click_next(self, n, previous_first_url):
+        if FakeSession.on_click:
+            FakeSession.on_click(n)
         return FakeSession.clicks.get(n)
 
     @classmethod
     def reset(cls, pages, clicks=None):
         cls.pages, cls.clicks, cls.rendered = pages, clicks or {}, []
-        cls.on_render, cls.closed = None, False
+        cls.on_render, cls.on_click, cls.closed = None, None, False
 
 
 class FakeResolver:

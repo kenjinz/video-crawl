@@ -50,22 +50,36 @@ class PageRangeRun:
             resolver = self.resolver_cls(session, self.config, self.log, NameAllocator())
             current = await self._reach(session, model, page_url_in, first, 1, start)
             if current is None:
-                self.log(f"ERROR: Could not reach page {start} — downloading nothing.")
+                if self._stop:
+                    self.log(f"Stopped by user before page {start}")
+                else:
+                    self.log(f"ERROR: Could not reach page {start} — downloading nothing.")
                 return results
             if start != end:
                 self.log(f"Pagination enabled: pages {start} to {end}")
 
+            # Every video seen so far this run, so none is downloaded twice. When
+            # the range starts after page 1, page 1's videos count as seen: a
+            # wrong page template that serves page 1 again then downloads nothing.
+            seen = set()
+            if start > 1:
+                seen.update(c.detail_url for c in read_cards(first, model, 1))
             previous_first = ""
             for n in range(start, end + 1):
                 if self._stop:
                     self.log(f"Stopped by user at page {n}")
                     break
                 cards = read_cards(current, model, n)
-                if cards and cards[0].detail_url == previous_first:
-                    self.log(f"Page {n} repeats page {n - 1} — stopping.")
+                fresh = [c for c in cards if c.detail_url not in seen]
+                if cards and not fresh:
+                    self.log(f"Page {n} repeats page {max(1, n - 1)} — stopping.")
                     break
+                if len(fresh) < len(cards):
+                    self.log(f"Skipping {len(cards) - len(fresh)} video(s) already "
+                             "seen on an earlier page.")
+                seen.update(c.detail_url for c in fresh)
                 self.log(f"\n{'=' * 50}\nPAGE {n} of {end}\n{'=' * 50}")
-                await self._download_page(resolver, cards, results)
+                await self._download_page(resolver, fresh, results)
                 results["pages_processed"] += 1
                 previous_first = cards[0].detail_url if cards else previous_first
                 if self._stop or n == end:
@@ -74,7 +88,10 @@ class PageRangeRun:
                 current = await self._reach(session, model, page_url_in, current, n, n + 1,
                                             previous_first)
                 if current is None:
-                    self.log(f"Could not reach page {n + 1}. Stopping pagination.")
+                    if self._stop:
+                        self.log(f"Stopped by user at page {n + 1}")
+                    else:
+                        self.log(f"Could not reach page {n + 1}. Stopping pagination.")
                     break
 
         self._summary(results)
@@ -91,6 +108,8 @@ class PageRangeRun:
             return result if result.success else None
         if model.pagination == "click":
             for n in range(at + 1, target + 1):
+                if self._stop:
+                    return None
                 if not first_url:
                     cards = read_cards(page, model, n - 1)
                     first_url = cards[0].detail_url if cards else ""

@@ -73,27 +73,38 @@ class VideoResolver:
             self.log(f"  Could not load the video page: {page.error}")
             return Outcome(False, "", NO_VIDEO)
         video = read_video_page(page)
-        media_url, headers = video.media_url, {}
-
-        if not media_url:
-            self.log("  No direct link — playing the video to capture its stream...")
-            selectors = get_site_profile(self.config, card.detail_url).get(
-                "play_button_selectors", [])
-            _, events = await self.session.render_detail(card.detail_url, play_js(selectors))
-            best = pick_best_media(events)
-            if best is None:
-                self.log("  No video URL found via any method")
-                return Outcome(False, "", NO_VIDEO)
-            media_url, headers = best["url"], dict(best["request_headers"])
-
-        headers.update({"Referer": card.detail_url, "User-Agent": self.session.user_agent})
         stem = self.names.allocate(title_to_stem(video.title or card.text))
+
+        if video.media_url:
+            filename = await self._download(card, stem, video.media_url, {})
+            if filename:
+                return Outcome(True, filename, "")
+            self.log("  Direct link failed — playing the video to capture its stream...")
+        else:
+            self.log("  No direct link — playing the video to capture its stream...")
+
+        selectors = get_site_profile(self.config, card.detail_url).get(
+            "play_button_selectors", [])
+        _, events = await self.session.render_detail(card.detail_url, play_js(selectors))
+        best = pick_best_media(events)
+        if best is None or best["url"] == video.media_url:
+            if video.media_url:
+                return Outcome(False, "", DOWNLOAD_FAILED)
+            self.log("  No video URL found via any method")
+            return Outcome(False, "", NO_VIDEO)
+        filename = await self._download(card, stem, best["url"], dict(best["request_headers"]))
+        if filename:
+            return Outcome(True, filename, "")
+        return Outcome(False, "", DOWNLOAD_FAILED)
+
+    async def _download(self, card: Card, stem: str, media_url: str, headers: dict) -> str:
+        """Download ``media_url`` as ``stem``; the saved file name, or "" on failure."""
+        headers.update({"Referer": card.detail_url, "User-Agent": self.session.user_agent})
         # Escape "%" so yt-dlp takes the title literally, not as a template field.
         escaped = stem.replace("%", "%%")
         outtmpl = os.path.join(self.config.get("download_dir", ""), f"{escaped}.%(ext)s")
         downloader = self.downloader_cls(dict(self.config, outtmpl=outtmpl), self.log)
         cookies = await self.session.cookies(card.detail_url)
         if not await downloader.download(media_url, extra_headers=headers, cookies=cookies):
-            return Outcome(False, "", DOWNLOAD_FAILED)
-        filename = os.path.basename(downloader.last_filepath) or f"{stem}.mp4"
-        return Outcome(True, filename, "")
+            return ""
+        return os.path.basename(downloader.last_filepath) or f"{stem}.mp4"

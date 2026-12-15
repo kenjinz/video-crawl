@@ -147,6 +147,7 @@ class MarkerRangeDownloader:
         model = None
         page = None
         previous_first = ""
+        seen: set = set()  # every video URL scanned so far, so none is queued twice
 
         for n in range(1, cap + 1):
             if self._stop_requested:
@@ -196,12 +197,14 @@ class MarkerRangeDownloader:
             if not cards:
                 self.log(f"[scan] page {n} has no video cards — stopping.")
                 return MarkerScanResult(False, None, [], pages_scanned, "empty_page")
-            if cards[0].detail_url == previous_first:
+            fresh = [c for c in cards if c.detail_url not in seen]
+            if not fresh:
                 self.log(f"[scan] page {n} repeats page {n - 1} — stopping.")
                 return MarkerScanResult(False, None, [], pages_scanned, "empty_page")
+            seen.update(c.detail_url for c in fresh)
             previous_first = cards[0].detail_url
 
-            for card in cards:
+            for card in fresh:
                 if label_matches(card.text, query, exact):
                     self._progress["queued"] = len(to_download)
                     self.log(f"[scan] marker matched on page {n} "

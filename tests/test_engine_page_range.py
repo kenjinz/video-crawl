@@ -127,3 +127,42 @@ async def test_results_include_downloads_pairs():
         {"filename": "Blue Hour: A Walk.mp4", "card_text": "Blue Hour: A Walk"},
         {"filename": "Late Tram.mp4", "card_text": "Late Tram"}]
     assert results["failed"] == ["http://127.0.0.1:8000/watch/tin-roof"]
+
+
+async def test_wrong_template_with_from_2_downloads_nothing():
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID),
+                       GRID_P2: fixture_page("grid/list.html", GRID_P2),
+                       GRID_P3: fixture_page("grid/list.html", GRID_P3)})
+    logs = []
+    _, results = await run(run_config(2, 3), GRID, logs)
+    assert FakeResolver.fetched == []
+    assert results["pages_processed"] == 0
+    assert any("repeats page 1" in line for line in logs)
+
+
+async def test_card_shifted_onto_next_page_is_not_downloaded_twice():
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID),
+                       GRID_P2: fixture_page("grid/list_p2_shifted.html", GRID_P2)})
+    _, results = await run(run_config(1, 2), GRID)
+    assert [c.text for c in FakeResolver.fetched] == [
+        "Blue Hour: A Walk", "Tin Roof", "Late Tram", "Cold Spring", "Red Kite"]
+    assert results["pages_processed"] == 2
+
+
+async def test_stop_while_clicking_to_from_page_stops_quickly():
+    p2 = fixture_page("clickpager/list.html", CLICK)
+    p2.raw_html = p2.html = p2.raw_html.replace("amber-field", "iron-bridge")
+    FakeSession.reset({CLICK: fixture_page("clickpager/list.html", CLICK)},
+                      clicks={2: p2, 3: p2, 4: p2})
+    clicked = []
+    runner = PageRangeRun(run_config(4, 4), lambda _m: None,
+                          session_cls=FakeSession, resolver_cls=FakeResolver)
+
+    def on_click(n):
+        clicked.append(n)
+        runner.request_stop()
+
+    FakeSession.on_click = on_click
+    results = await runner.run(CLICK)
+    assert clicked == [2]
+    assert FakeResolver.fetched == [] and results["pages_processed"] == 0

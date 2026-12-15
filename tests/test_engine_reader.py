@@ -120,9 +120,75 @@ def test_next_page_js_mentions_number():
 
 def test_bare_index_link_is_not_a_card():
     html = ('<html><body><a href="/video/">Videos</a>'
-            '<a href="/video/rainy-harbor/"><img alt="Rainy Harbor"></a>'
-            '<a href="/video/paper-lanterns/"><img alt="Paper Lanterns"></a></body></html>')
+            '<div class="video-thumbnail"><a href="/video/rainy-harbor/"><img alt="Rainy Harbor"></a></div>'
+            '<div class="video-thumbnail"><a href="/video/paper-lanterns/"><img alt="Paper Lanterns"></a></div>'
+            '</body></html>')
     listing = PageResult(url=VT_URL, success=True, status_code=200, html=html,
                          raw_html=html, markdown="")
     cards = read_cards(listing, analyze_site(listing, cfg()), 1)
     assert [c.text for c in cards] == ["Rainy Harbor", "Paper Lanterns"]
+
+
+# --- Final review fixes -------------------------------------------------------
+
+def _html_page(html: str, url: str) -> PageResult:
+    return PageResult(url=url, success=True, status_code=200, html=html,
+                      raw_html=html, markdown="")
+
+
+def _watch_model(card_selector: str = "") -> "SiteModel":
+    from engine.reader import SiteModel
+    return SiteModel(confident=True, link_patterns=["/watch/"], card_selector=card_selector)
+
+
+def test_combined_badge_link_never_beats_a_short_title():
+    tile = ('<div class="tile"><a class="thumb" href="/watch/{s}"><img src="/t/{s}.jpg" alt="">'
+            '<span>HD</span> <span>{d}</span></a><h3><a href="/watch/{s}">{t}</a></h3></div>')
+    html = ("<html><body>" + tile.format(s="fog", d="12:34", t="Fog")
+            + tile.format(s="cat", d="9:59", t="Cat")
+            + tile.format(s="sea", d="1080p 1.2K views", t="Sea") + "</body></html>")
+    cards = read_cards(_html_page(html, GRID_URL), _watch_model(), 1)
+    assert [c.text for c in cards] == ["Fog", "Cat", "Sea"]
+
+
+def test_title_that_contains_a_badge_word_is_kept_whole():
+    html = ('<html><body><a href="/watch/nature"><span>4K</span></a>'
+            '<h3><a href="/watch/nature">4K Nature Walk</a></h3></body></html>')
+    cards = read_cards(_html_page(html, GRID_URL), _watch_model(), 1)
+    assert [c.text for c in cards] == ["4K Nature Walk"]
+
+
+def test_card_selector_that_matches_nothing_gives_no_cards():
+    html = '<html><body><aside><a href="/watch/popular">Popular One</a></aside></body></html>'
+    cards = read_cards(_html_page(html, GRID_URL), _watch_model(".tile a.thumb"), 1)
+    assert cards == []
+
+
+DETAIL_URL = "http://127.0.0.1:8000/watch/blue-hour"
+
+
+def test_blob_video_source_is_not_a_direct_link():
+    html = '<html><body><h1>Blue</h1><video src="blob:http://127.0.0.1:8000/ab-12"></video></body></html>'
+    assert read_video_page(_html_page(html, DETAIL_URL)).media_url == ""
+
+
+def test_og_video_embed_page_loses_to_real_video_file():
+    html = ('<html><head><meta property="og:video" content="https://player.example-grid.test/embed/77">'
+            '</head><body><video><source src="/m/main.mp4"></video></body></html>')
+    assert read_video_page(_html_page(html, DETAIL_URL)).media_url == \
+        "http://127.0.0.1:8000/m/main.mp4"
+
+
+def test_og_video_with_video_type_is_kept():
+    html = ('<html><head><meta property="og:video" content="https://cdn.example-grid.test/stream?id=9">'
+            '<meta property="og:video:type" content="video/mp4"></head><body></body></html>')
+    assert read_video_page(_html_page(html, DETAIL_URL)).media_url == \
+        "https://cdn.example-grid.test/stream?id=9"
+
+
+def test_player_video_beats_earlier_preview_next_to_a_link():
+    html = ('<html><body><aside><div class="related"><video src="/p/other_preview.mp4"></video>'
+            '<a href="/watch/other">Other</a></div></aside>'
+            '<main><div id="player"><video src="/m/main.mp4"></video></div></main></body></html>')
+    assert read_video_page(_html_page(html, DETAIL_URL)).media_url == \
+        "http://127.0.0.1:8000/m/main.mp4"

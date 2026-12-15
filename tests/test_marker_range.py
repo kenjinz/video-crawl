@@ -517,3 +517,13 @@ async def test_cli_dry_run_reports_not_found():
          contextlib.redirect_stdout(buf):
         rc = await series_downloader._run(args)
     assert rc == 1 and "NOT found" in buf.getvalue()
+
+
+async def test_scan_skips_card_already_seen_on_earlier_page():
+    # A new upload shifts page 1's last card onto page 2.
+    render = _pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")],
+                    [("b", "[Y] Bravo"), ("c", "[Z] Charlie"), ("m", "[M] Marker")])
+    with _engine(render):
+        result = await _dl().scan(_LISTING, "Marker", max_pages=50)
+    assert result.matched
+    assert [c.detail_url for c in result.to_download] == [_vid("a"), _vid("b"), _vid("c")]

@@ -5,6 +5,7 @@ pages being crawled never appear on screen (spec G1). The user agent is a
 normal desktop Chrome one, never ``HeadlessChrome``.
 """
 
+import dataclasses
 from typing import List, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
@@ -61,6 +62,14 @@ def build_browser_config(config: dict) -> BrowserConfig:
     return BrowserConfig(**kwargs)
 
 
+def _reject_error_status(page: PageResult) -> PageResult:
+    """An HTTP error page (404, 500...) is a failed load, not a listing."""
+    status = page.status_code or 0
+    if page.success and status >= 400:
+        return dataclasses.replace(page, success=False, error=f"HTTP {status}")
+    return page
+
+
 class EngineSession:
     """``async with EngineSession(config, log) as s:`` one crawler per run."""
 
@@ -103,7 +112,7 @@ class EngineSession:
         result = await self._crawler.arun(url=url, config=self._run_config(
             session_id=_LISTING, wait_until="networkidle", scan_full_page=True,
             delay_before_return_html=1.0))
-        page = to_page_result(_accept_small_pages(result), url)
+        page = _reject_error_status(to_page_result(_accept_small_pages(result), url))
         if page.success:
             self._listing_url = page.url or url
         return page
@@ -136,7 +145,7 @@ class EngineSession:
         if play_js:
             kwargs.update(js_code=play_js, delay_before_return_html=4.0)
         result = await self._crawler.arun(url=url, config=self._run_config(**kwargs))
-        return (to_page_result(_accept_small_pages(result), url),
+        return (_reject_error_status(to_page_result(_accept_small_pages(result), url)),
                 list(result.network_requests or []))
 
     async def cookies(self, url: str) -> List[dict]:

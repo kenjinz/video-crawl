@@ -51,6 +51,10 @@ class VideoPage:
 
 
 _BADGE_RE = re.compile(r"^([\d:\s]+|HD|4K|NEW|VIP)$", re.IGNORECASE)
+# Badge-like words inside a link: durations, resolutions, quality and view counts.
+_BADGE_TOKEN_RE = re.compile(
+    r"\b(\d{1,2}:\d{2}(:\d{2})?|\d{3,4}p|[FU]?HD|SD|[48]K|NEW|VIP|"
+    r"[\d.,]+\s*[KMB]?\s*views?)\b", re.IGNORECASE)
 _HEADING_RE = re.compile(r"^h[1-4]$")
 _MEDIA_HREF_RE = re.compile(r"\.(mp4|webm|m3u8|mkv|mov)(\?|$)", re.IGNORECASE)
 _PAGE_SUFFIX_RE = re.compile(r"page/\d+/?$", re.IGNORECASE)
@@ -148,8 +152,14 @@ def _best_text(candidates: List[str], alts: List[str], source: str) -> str:
         for alt in alts:
             if alt:
                 return alt
-    real = [t for t in candidates if not _BADGE_RE.match(t)]
-    return max(real, key=len) if real else ""
+    real = [t for t in candidates if not _BADGE_RE.match(t) and _without_badges(t)]
+    # Rank by what is left without badge words, so "HD 12:34" never beats "Fog";
+    # the chosen text itself is kept whole ("4K Nature Walk" stays as written).
+    return max(real, key=lambda t: len(_without_badges(t))) if real else ""
+
+
+def _without_badges(text: str) -> str:
+    return re.sub(r"\s+", " ", _BADGE_TOKEN_RE.sub(" ", text)).strip(" -|·•")
 
 
 def read_cards(listing: PageResult, model: SiteModel, page: int) -> List[Card]:
@@ -164,9 +174,11 @@ def read_cards(listing: PageResult, model: SiteModel, page: int) -> List[Card]:
         if url != self_url and _is_video_link(url, base_domain, model.link_patterns):
             absolute[id(a)] = url
 
-    chosen = soup.select(model.card_selector) if model.card_selector else []
-    chosen = [a for a in chosen if id(a) in absolute]
-    if not chosen:
+    if model.card_selector:
+        # A known card layout that matches nothing (an error page, a widget-only
+        # page) has no cards; falling back to every link would read widgets.
+        chosen = [a for a in soup.select(model.card_selector) if id(a) in absolute]
+    else:
         chosen = [a for a in soup.find_all("a", href=True) if id(a) in absolute]
 
     order: List[str] = []
@@ -229,19 +241,41 @@ def read_video_page(detail: PageResult) -> VideoPage:
     if not title and soup.title:
         title = soup.title.get_text(" ", strip=True)
 
-    media = _meta(soup, "og:video") or _meta(soup, "og:video:url")
+    media = ""
+    og = _meta(soup, "og:video") or _meta(soup, "og:video:url")
+    # og:video often points at an HTML embed player; only a media file counts.
+    if _usable(og) and (_MEDIA_HREF_RE.search(og)
+                        or _meta(soup, "og:video:type").lower().startswith("video/")):
+        media = og
     if not media:
         links = [a for a in soup.find_all("a", href=True) if _MEDIA_HREF_RE.search(a["href"])]
         links.sort(key=lambda a: not a.has_attr("download"))
         if links:
             media = links[0]["href"]
     if not media:
-        for tag in soup.find_all(["video", "source"], src=True):
-            if tag.find_parent("a") is None:
-                media = tag["src"]
-                break
+        tags = [t for t in soup.find_all(["video", "source"], src=True)
+                if t.find_parent("a") is None and _usable(t["src"])]
+        tags.sort(key=lambda t: not _in_player(t))  # the main player before previews
+        if tags:
+            media = tags[0]["src"]
     return VideoPage(title=clean_title(title, site),
                      media_url=urljoin(detail.url, media) if media else "")
+
+
+def _usable(url: str) -> bool:
+    """A URL another program can fetch (blob:/data: live only inside the page)."""
+    return bool(url) and not url.lower().startswith(("blob:", "data:"))
+
+
+def _is_player_box(tag) -> bool:
+    if tag.name in ("main", "article"):
+        return True
+    names = [tag.get("id") or ""] + list(tag.get("class") or [])
+    return any("player" in name.lower() for name in names)
+
+
+def _in_player(tag) -> bool:
+    return tag.find_parent(_is_player_box) is not None
 
 
 def next_page_js(n: int) -> str:
