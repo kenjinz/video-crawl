@@ -13,6 +13,10 @@ CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.j
 # first load so existing config.json files don't cause errors.
 _IDM_REMOVED_KEYS = {"idm_path", "idm_extension_path", "idm_selectors", "timeout_idm_panel"}
 
+# Keys removed when the visible Playwright browser (and AdGuard) was replaced
+# by the headless engine. Dropped silently on load, like the IDM keys.
+_BROWSER_REMOVED_KEYS = {"adguard_extension_path", "show_browser"}
+
 # Maximum number of recently-used URLs kept in url_history.
 URL_HISTORY_MAX = 10
 
@@ -22,7 +26,6 @@ DEFAULT_CONFIG = {
     "download_dir": "C:\\Downloads\\Videos",
     "url_history": [],
     "chrome_user_data_dir": "",
-    "adguard_extension_path": "",
     "yt_dlp_format": "bv*+ba/b",
     "yt_dlp_merge_format": "mp4",
     "timeout_page_load": 60000,
@@ -88,7 +91,7 @@ def load_config() -> dict:
         config = json.load(f)
 
     # Silently drop keys that were removed when IDM support was replaced
-    removed = _IDM_REMOVED_KEYS & config.keys()
+    removed = (_IDM_REMOVED_KEYS | _BROWSER_REMOVED_KEYS) & config.keys()
     if removed:
         for key in removed:
             del config[key]
@@ -229,29 +232,6 @@ def get_site_profile(config: dict, url: str) -> dict:
                 return profiles[profile_key]
 
     return profiles.get("default", DEFAULT_CONFIG["site_profiles"]["default"])
-
-
-def auto_detect_adguard_extension_path() -> str:
-    """Try to auto-detect AdGuard AdBlocker Chrome extension path."""
-    user_profile = os.environ.get("USERPROFILE", "")
-    if not user_profile:
-        return ""
-
-    # AdGuard AdBlocker extension ID
-    chrome_ext_base = os.path.join(
-        user_profile,
-        "AppData", "Local", "Google", "Chrome",
-        "User Data", "Default", "Extensions",
-        "bgnkhhnnamicmpeenaelnjfhikgbkllg"
-    )
-
-    if os.path.isdir(chrome_ext_base):
-        versions = glob.glob(os.path.join(chrome_ext_base, "*"))
-        if versions:
-            versions.sort(key=os.path.getmtime, reverse=True)
-            return versions[0]
-
-    return ""
 
 
 def add_url_to_history(config: dict, url: str, max_items: int = URL_HISTORY_MAX) -> list:

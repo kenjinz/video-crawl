@@ -61,7 +61,7 @@ from qfluentwidgets import (
 )
 
 import ui.logic as logic
-from marker_range import marker_run_is_complete
+from marker_range import loose_key, marker_run_is_complete
 from ui import dialogs
 from ui.activity_page import ActivityPage
 from ui.download_page import DownloadPage
@@ -138,7 +138,6 @@ class MainWindow(FluentWindow):
         page.set_page_range(
             pagination.get("start_page", 1), pagination.get("end_page", 1))
         self.log(logic.RESPONSIBLE_USE_NOTICE)
-        self._check_first_run()
         self.settings_page.reload()
 
     def _connect_system_theme(self) -> None:
@@ -334,6 +333,7 @@ class MainWindow(FluentWindow):
         if run is None or run.run_id != run_id:
             return
         run.has_result = True
+        self.record_downloads(results.get("page_url", ""), results.get("downloads"))
         self.download_page.set_result(
             logic.download_result_text(results, run))
 
@@ -342,6 +342,7 @@ class MainWindow(FluentWindow):
         if run is None or run.run_id != run_id:
             return
         run.has_result = True
+        self.record_downloads(url, summary.get("downloads"))
         saved = self.persist_marker_checkpoint(url, summary)
         self.download_page.set_result(logic.marker_result_text(summary))
         message = logic.marker_failures_message(
@@ -410,15 +411,17 @@ class MainWindow(FluentWindow):
         self.config = merged
         self.log("Settings saved.")
 
-    def _check_first_run(self) -> None:
-        """Silently auto-detect the AdGuard extension on first run."""
-        if self.config.get("adguard_extension_path"):
+    def record_downloads(self, url: str, downloads) -> None:
+        """Remember file name -> card text so a pasted file name finds its card."""
+        pairs = [(loose_key(d.get("filename", "")), d.get("card_text", ""))
+                 for d in downloads or [] if isinstance(d, dict)]
+        if not url or not pairs:
             return
-        detected = cfg.auto_detect_adguard_extension_path()
-        if detected:
-            self.config["adguard_extension_path"] = detected
+        cfg.record_downloads(self.config, url, pairs)
+        try:
             cfg.save_config(self.config)
-            self.log(f"Auto-detected AdGuard AdBlocker: {detected}")
+        except Exception as exc:  # noqa: BLE001 - a lost record must not end the run
+            self.log(f"Download record could not be saved: {exc}")
 
     def closeEvent(self, event) -> None:
         """Stop a live run on close, then close."""

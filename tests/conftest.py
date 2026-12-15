@@ -45,14 +45,8 @@ def pytest_configure(config):
 
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path, monkeypatch):
-    """Point config at a temp file and disable AdGuard auto-detection.
-
-    No test may touch the real config.json or the user's Chrome profile.
-    """
+    """Point config at a temp file: no test may touch the real config.json."""
     monkeypatch.setattr(config, "CONFIG_FILE", str(tmp_path / "config.json"))
-    monkeypatch.setattr(
-        config, "auto_detect_adguard_extension_path", lambda: ""
-    )
 
 
 class _DialogCalls(list):
@@ -145,7 +139,6 @@ def sample_config(tmp_path):
             "https://other.example.com/video-category/b/",
         ],
         "marker_checkpoints": {},
-        "adguard_extension_path": "C:\\ext\\adguard",
         "chrome_user_data_dir": "C:\\chrome-profile",
         "yt_dlp_format": "bv*[height<=720]+ba/b",
         "timeout_page_load": 12345,

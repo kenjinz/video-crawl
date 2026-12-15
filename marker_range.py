@@ -296,8 +296,3 @@ class MarkerRangeDownloader:
             summary = await self.download(scan, session)
         summary["exact_match"] = exact
         return summary
-
-
-def build_page_url(base_url: str, n: int, template: str = "") -> str:
-    """Kept for ``paginator.py`` until it is retired; see engine.reader.page_url."""
-    return page_url(base_url, n, template or "{base}page/{n}/")

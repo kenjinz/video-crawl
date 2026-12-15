@@ -246,3 +246,15 @@ def test_record_downloads_ignores_bad_input():
     cfg.record_downloads(conf, "not a url", [("a", "b")])
     cfg.record_downloads(conf, "https://example-site.com/x/", [("", "b"), ("a", "")])
     assert cfg.recorded_card_text(conf, "https://example-site.com/x/", "a") == ""
+
+
+def test_load_drops_adguard_and_show_browser(tmp_path, monkeypatch):
+    import json
+    import config as cfg
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"adguard_extension_path": "C:/x", "show_browser": True,
+                                "download_dir": "D:/dl"}), encoding="utf-8")
+    monkeypatch.setattr(cfg, "CONFIG_FILE", str(path))
+    loaded = cfg.load_config()
+    assert "adguard_extension_path" not in loaded and "show_browser" not in loaded
+    assert loaded["download_dir"] == "D:/dl"

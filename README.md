@@ -55,56 +55,48 @@ site names in examples are placeholders (e.g. `example-site.com`).
                            │ (background thread)
                            ▼
 ┌─────────────────────────────────────────────────────────┐
-│               Orchestrator (orchestrator.py)             │
-│  Discoverer → for each video URL → Downloader           │
+│  Page range (engine/page_range.py)                      │
+│  Download up to title (marker_range.py)                 │
 └──────────────────────────┬──────────────────────────────┘
-                           │
-         ┌─────────────────┴─────────────────┐
-         ▼                                   ▼
-┌──────────────────┐              ┌──────────────────────┐
-│   Discoverer     │              │  YtDlpDownloader     │
-│ (find video URLs │              │  (primary: direct    │
-│  on listing page)│              │   yt-dlp download)   │
-└──────────────────┘              └──────────┬───────────┘
-                                             │ (fallback)
-                                             ▼
-                                  ┌──────────────────────┐
-                                  │ Browser tab +        │
-                                  │ NetworkMonitor →     │
-                                  │ direct link / stream │
-                                  │ → yt-dlp download    │
-                                  └──────────────────────┘
+                           ▼
+┌─────────────────────────────────────────────────────────┐
+│  Headless engine (engine/)                              │
+│  session: one headless crawl4ai Chromium per run        │
+│  reader:  cards, card text, pages, video title + link   │
+│  resolver: yt-dlp → page link → playback capture        │
+└─────────────────────────────────────────────────────────┘
 ```
+
+**No browser window ever opens.** Both modes read pages with a headless
+Chromium through crawl4ai, which identifies itself as normal desktop Chrome.
 
 **Flow:**
 
-1. User pastes a listing page URL (e.g. a category page with 10 video cards)
-2. Tool opens Chrome (with optional AdGuard AdBlocker) and navigates to the page
-3. `VideoDiscoverer` finds all detail-page URLs on the listing (using per-site CSS selectors)
-4. For **each video URL**, sequentially:
-   - **Primary path** (sites yt-dlp supports natively, e.g. YouTube): yt-dlp downloads directly — no browser tab opened per video
-   - **Fallback path** (e.g. some-page.com): opens the detail page in a tab, looks for a direct `.mp4` download link; if none found, captures the video stream URL from network traffic and passes it to yt-dlp with request headers and cookies
-5. Closes tab (if opened), waits `timeout_between_videos`, moves to next video
-6. If pagination is enabled, navigates to the next page and repeats
+1. You paste a listing page URL (for example a category page of video cards).
+2. The engine reads the first page and works out, from the page itself, which
+   links are videos, what text each card shows, and how to reach the next page
+   (a page-URL pattern, or clicking the page number). If it can't tell
+   confidently, it downloads **nothing** and says so.
+3. **Page range** downloads every video on pages *From* to *To*.
+   **Download up to title** scans from page 1 and downloads every video before
+   the first card whose text matches your title (the match is excluded).
+4. Each video is resolved in this order:
+   - **yt-dlp directly** on the video page, for the ~1800 sites it supports;
+   - a **direct media link** on the video page (`<a href=…mp4>`, `<video src>`, `og:video`);
+   - **playing the video headlessly** and taking the best stream from network
+     traffic, passed to yt-dlp with the page's headers and cookies.
+5. Files are named after the **video's own title** (yt-dlp's title, or the
+   page's `og:title` / `<h1>` / `<title>` without a trailing site name).
 
 ---
 
 ## Architecture
 
-### Primary Method: yt-dlp Direct Download
-
 - yt-dlp has built-in extractors for ~1800 sites (YouTube, Vimeo, Twitch, etc.)
-- No browser tab is opened per video — yt-dlp fetches the page and stream itself
-- Handles HLS, DASH, progressive MP4; merges video+audio via ffmpeg
+  and handles HLS, DASH and progressive MP4, merging video+audio via ffmpeg.
+- Everything else goes through the headless engine. Nothing is sent to any
+  outside service: page understanding is local rules, not AI.
 - **Format selection**: configurable via `yt_dlp_format` (default `bv*+ba/b` = best video + best audio)
-
-### Fallback Method: Browser Tab + Direct Link / Network Capture
-
-- Used when yt-dlp has no native extractor for the site (e.g. some-page.com)
-- Opens the detail page in a Playwright tab
-- **Step 1**: looks for a direct `<a href=".mp4">` download link (configured via `direct_link_selector` in the site profile)
-- **Step 2**: if no direct link, triggers video playback and captures the stream URL from network traffic, then passes it to yt-dlp with the captured request headers and page cookies
-- Headers + cookies are forwarded, so soft-auth-gated streams work
 
 ---
 
@@ -114,17 +106,20 @@ site names in examples are placeholders (e.g. `example-site.com`).
 video-crawl/
 ├── app.py              # Main entry point, PySide6 / Fluent Widgets GUI
 ├── ui/                 # GUI package (pages, dialogs, worker bridge, pure logic)
-├── browser.py          # Playwright browser launch with optional AdGuard extension
-├── discoverer.py       # Video link detection on a listing page
-├── player.py           # Multi-strategy video playback trigger (fallback path only)
+├── engine/             # Headless engine shared by both download modes
+│   ├── session.py      #   one headless crawl4ai Chromium per run
+│   ├── reader.py       #   cards, card text, pagination, video title + media link
+│   ├── resolver.py     #   yt-dlp → page link → playback capture
+│   ├── media.py        #   recognise and rank captured video streams
+│   ├── naming.py       #   titles → safe, unique file names
+│   └── page_range.py   #   Page range run
+├── marker_range.py     # Download up to title run + title matching
+├── analyzer/           # crawl4ai wrapper + page-structure heuristics
+├── auto_profiler.py    # Profile/confidence helpers used by the reader
 ├── downloader.py       # yt-dlp wrapper (YtDlpDownloader)
-├── network_monitor.py  # Network stream capture + cookie export (fallback path)
-├── orchestrator.py     # Download loop coordinator (with pagination)
-├── paginator.py        # Page navigation (URL-template or DOM click)
 ├── config.py           # Config loading/saving/defaults
 ├── config.json         # User configuration (auto-created on first run)
 ├── requirements.txt    # Python dependencies
-├── web-structure.md    # Page structure reference for target site
 └── README.md           # This file
 ```
 
@@ -135,13 +130,12 @@ video-crawl/
 ### Software Required
 
 1. **Python 3.9+**
-2. **Google Chrome** installed
+2. **Chromium** — downloaded automatically on first run (release build), or
+   `python -m playwright install chromium` when running from source
 3. **ffmpeg** — required for merging video+audio streams (HLS/DASH/best quality)
    - Download: https://ffmpeg.org/download.html
    - Add to PATH so `ffmpeg` is callable from the command line
    - Without ffmpeg: change `yt_dlp_format` to `best` in Settings (lower max quality, single-file only)
-4. **AdGuard AdBlocker** Chrome extension (optional, reduces ad noise during discovery)
-   - Extension ID: `bgnkhhnnamicmpeenaelnjfhikgbkllg`
 
 > **No IDM required.** IDM has been replaced entirely by yt-dlp.
 
@@ -209,7 +203,7 @@ The window is a Fluent-style app with a left navigation rail: **Download**
 | **Title to stop at**     | Part of the video title to stop at; the saved checkpoint fills it automatically          |
 | **From / To page**       | Page range (e.g. 1 to 1 = just this page; 1 to 5 = 50 videos at 10/page)                 |
 | **⬇ Download / ■ Stop**  | The one action button: starts a run, becomes Stop while it runs                         |
-| **⚙ Settings page**      | Chrome profile, AdGuard path, yt-dlp format, timeouts — edits save immediately           |
+| **⚙ Settings page**      | Chrome profile, yt-dlp format, timeouts — edits save immediately                         |
 
 ---
 
@@ -258,7 +252,6 @@ The tool supports two navigation modes, chosen automatically per site:
 {
     "download_dir": "C:\\Downloads\\Videos",
     "chrome_user_data_dir": "",
-    "adguard_extension_path": "",
     "yt_dlp_format": "bv*+ba/b",
     "yt_dlp_merge_format": "mp4",
     "timeout_page_load": 30000,
@@ -313,32 +306,22 @@ Site profiles configure per-site discovery and download behaviour in `config.jso
 
 If the site has no direct download link and no yt-dlp extractor, the network capture fallback runs automatically.
 
-### Automatic profile derivation (unknown sites)
+### How sites are understood
 
-You don't have to hand-write a profile for every site. When you start a download
-on a URL that matches **no** specific site profile (i.e. it would fall back to
-the generic `default` profile), the tool automatically:
+You don't have to hand-write a profile. For every run the engine reads the
+first listing page and derives the video-link pattern, a card selector, and the
+pagination (page-URL pattern or click), using the heuristics in
+`analyzer/derive.py` — **no AI/LLM, nothing leaves your PC**. A specific site
+profile, when one matches the URL, overrides what is derived (for example the
+built-in `/video-category/` profile reads each card's text from its cover
+image's `alt`, where that theme keeps the full label).
 
-1. Renders the listing page once with crawl4ai.
-2. Derives a profile (video-link selector, URL patterns, pagination) using the
-   same heuristics as `site_analyzer.py` — **no AI/LLM, just a few seconds**.
-3. Uses that profile for the run to download the current page and follow
-   pagination.
+**Fail-closed:** if the site can't be understood confidently, the tool
+downloads **nothing** and logs "Could not understand this site".
 
-This is **stateless**: the derived profile lives in memory for that run only —
-nothing is written to `config.json`, so your config stays clean.
-
-**Fail-closed:** if a confident profile can't be derived, the tool downloads
-**nothing** and logs "could not derive a profile for this site" rather than
-guessing and grabbing wrong links.
-
-Notes:
-- Sites with a specific profile (e.g. the built-in `/video-category/` ViewTube
-  profile used by example-site) are **never** affected — they use their profile
-  exactly as before.
-- The **"Up to title"** (marker-range) mode is currently scoped to the
-  ViewTube/`/video-category/` layout; auto-derivation powers the normal
-  Page range + pagination flow on new sites.
+If you sometimes paste a **downloaded file's name** as the title, that still
+works: every download is recorded locally (file name → card text, per listing
+URL, in `config.json`) and a recorded file name is translated back to its card.
 
 ### Remembered marker checkpoints
 
@@ -367,10 +350,11 @@ next run's range.
 - The listing page may render links via JavaScript — increase `timeout_page_load` (try 10000)
 - Update `video_link_selector` in the site profile: open DevTools on the listing page, find the video card title `<a>`, and copy its CSS path
 
-### "DL link not found on detail page"
+### "Could not resolve a video URL"
 
-- `direct_link_selector` doesn't match the current page structure
-- Inspect the DL button in DevTools and update the selector in `config.json`
+- The video page had no direct media link and playing it produced no stream
+- Check the page plays in a normal browser; some players need a site profile
+  with `play_button_selectors`
 
 ### "yt-dlp download failed"
 
@@ -378,7 +362,9 @@ next run's range.
 - **"ffmpeg not found"**: install ffmpeg and add to PATH, or change `yt_dlp_format` to `best`
 - Run `yt-dlp <url>` in the terminal to see the raw error
 
-### "Playwright error / browser won't launch"
+### "The browser component may be missing or corrupt"
+
+Restart the app (the release build re-downloads Chromium), or from source:
 
 ```powershell
 python -m playwright install chromium
@@ -401,42 +387,29 @@ Stop is checked between videos. The current download will finish before stopping
 - Pure UI logic (result texts, problem-line detection, run-status rules) lives
   in `ui/logic.py` with no Qt import
 
-### `browser.py` — Browser Launch
+### `engine/session.py` — Headless Browser
 
-- `playwright.chromium.launch_persistent_context()` — required for extensions
-- Loads AdGuard if path is configured; otherwise no extensions
-- Always headed (`headless=False`)
+- One crawl4ai `AsyncWebCrawler` per run, always `headless=True`, desktop Chrome user agent
+- Listing pages keep one tab (`session_id`) so click-only pagination works
+- Video pages are read with network capture on, for the playback fallback
 
-### `discoverer.py` — Link Discovery
+### `engine/reader.py` — Page Understanding
 
-- Three strategies: CSS selector + URL pattern matching + thumbnail proximity
-- Filters excluded patterns and non-video URLs; deduplicates results
+- `analyze_site`: video-link pattern, card selector, pagination; profile overrides
+- `read_cards`: one card per video in page order; card text = longest real text
+  of its links (badges like `12:34`/`HD` ignored), or the image `alt` when pinned
+- `read_video_page`: title (`og:title` → `<h1>` → `<title>`) and direct media link
+
+### `engine/resolver.py` — One Video
+
+- yt-dlp on the page URL when it has an extractor; else page link; else playback capture
+- Names files after the video title; repeats within a run get ` (2)`, ` (3)`
 
 ### `downloader.py` — yt-dlp Wrapper
 
 - `is_likely_supported(url)`: checks yt-dlp's extractor registry — no network requests
 - `download(url, extra_headers, cookies)`: runs `yt_dlp.YoutubeDL().download()` via `asyncio.to_thread`
-- Logs progress at 10% intervals; skips already-downloaded files
-
-### `network_monitor.py` — Stream Capture (fallback)
-
-- Attaches to `page.on("response")`, captures `video/*` responses with request headers
-- `export_cookies(context, url)`: exports cookies from the Playwright context for the video's domain
-
-### `orchestrator.py` — Main Loop
-
-- Pagination loop → per-page discovery → per-video download
-- `_process_single_video`: yt-dlp direct → open tab → direct link → network capture → yt-dlp with headers/cookies
-
-### `paginator.py` — Page Navigation
-
-- URL-template mode: builds `/page/N/` URL and `goto()`s it
-- Click mode: finds page number `<a>` by text, clicks, verifies content changed
-
-### `player.py` — Playback Trigger (fallback only)
-
-- Only runs when no direct link found and yt-dlp doesn't support the site
-- Strategies: JS `video.play()` → click `<video>` → play button selectors → center click → overlay detection
+- Logs progress at 10% intervals; skips already-downloaded files; reports the final file path
 
 ---
 
@@ -464,7 +437,7 @@ yt-dlp "https://www.youtube.com/watch?v=BaW_jenozKc" -f best --no-download
 
 1. Check if yt-dlp already supports it: `yt-dlp <url> --no-download`
 2. If yes: nothing to do — `is_likely_supported()` returns True and yt-dlp handles it
-3. If no: add a site profile with `direct_link_selector` if the page has a DL link; otherwise the network capture fallback runs automatically
+3. If no: usually nothing either — the engine reads the page and finds the link or captures the stream. Add a site profile only to override what it derives
 
 ---
 
