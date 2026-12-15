@@ -69,6 +69,9 @@ DEFAULT_CONFIG = {
             "direct_link_selector": "a.dl-btn, a[href$='.mp4']",
             # URL-template pagination: {base} = category URL, {n} = page number
             "pagination_url_template": "{base}page/{n}/",
+            # The card's full label lives in its cover image's alt text; the
+            # title link shows a shorter text. Saved checkpoints use the alt.
+            "card_text_source": "img_alt",
         },
     },
 }
