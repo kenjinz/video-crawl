@@ -169,6 +169,43 @@ def main() -> int:
         window.close_problem_bar()
         _pump(app, 100)
 
+        # progress: a range run with the per-page video list populated.
+        page.set_mode(logic.MODE_RANGE)
+        page.set_url_text("https://example.com/videos/")
+        if not window.start_run():
+            raise RuntimeError("could not start the sample range run")
+        run_id = window.current_run.run_id
+        long_title = ("A very long example video title that should elide "
+                      "instead of clipping at the minimum window width")
+        for n, count in ((1, 12), (2, 12), (3, 7)):
+            videos = [{"id": (n, i), "title": f"Example video {n}-{i + 1}"}
+                      for i in range(count)]
+            if n == 3:
+                videos[4]["title"] = long_title
+            window.bridge.progress.emit(run_id, {
+                "kind": "page", "page": n, "pages_total": 3,
+                "videos": videos, "watched": 0})
+            if n == 1:
+                for i in range(count):
+                    window.bridge.progress.emit(run_id, {
+                        "kind": "video", "id": (1, i), "state": "done"})
+            elif n == 2:
+                for i in range(count):
+                    window.bridge.progress.emit(run_id, {
+                        "kind": "video", "id": (2, i),
+                        "state": "failed" if i == 5 else "done"})
+            else:
+                for i in range(3):
+                    window.bridge.progress.emit(run_id, {
+                        "kind": "video", "id": (3, i), "state": "done"})
+                window.bridge.progress.emit(run_id, {
+                    "kind": "video", "id": (3, 4), "state": "active"})
+                window.bridge.progress.emit(run_id, {
+                    "kind": "percent", "id": (3, 4), "percent": 68.0})
+        _pump(app, 300)
+        _grab(window, os.path.join(
+            args.out, f"download-progress-{theme_name}-{scale_token}x.png"))
+
         # --- The other two pages ---
 
         window.log("Opening browser...")
