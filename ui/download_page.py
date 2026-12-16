@@ -6,9 +6,9 @@ from PySide6.QtWidgets import (
 )
 from qfluentwidgets import (
     BodyLabel, CardWidget, CaptionLabel, CheckBox, EditableComboBox, FluentIcon,
-    IndeterminateProgressBar, LineEdit, MenuAnimationType, PrimaryPushButton,
-    PushButton, RoundMenu, SegmentedWidget, SpinBox, StrongBodyLabel, ToolButton,
-    TransparentToolButton, isDarkTheme,
+    HyperlinkButton, IndeterminateProgressBar, LineEdit, MenuAnimationType,
+    PrimaryPushButton, RoundMenu, SegmentedWidget, SpinBox,
+    StrongBodyLabel, ToolButton, TransparentToolButton, isDarkTheme,
 )
 
 import ui.logic as logic
@@ -174,23 +174,19 @@ class DownloadPage(QWidget):
 
         # Optional site sign-in: a manual, visible-login action beside the
         # URL. The checkbox enables reuse for this origin only.
-        self.use_sign_in_check = CheckBox(
-            logic.sign_in_row_text(""), self)
+        self.use_sign_in_check = CheckBox(logic.SIGN_IN_CHECK_TEXT, self)
         self.use_sign_in_check.setObjectName("useSignInCheck")
-        self.use_sign_in_check.setToolTip(
-            "Reuse the app's saved sign-in for this site's downloads.")
+        self.use_sign_in_check.setToolTip(logic.sign_in_check_tooltip(""))
 
-        self.sign_in_button = PushButton(FluentIcon.PEOPLE, "Sign in", self)
+        # A text link, not a URL: it has no target, so clicking only emits.
+        self.sign_in_button = HyperlinkButton("", logic.SIGN_IN_LINK_TEXT, self)
         self.sign_in_button.setObjectName("signInButton")
-        self.sign_in_button.setToolTip(
-            "Open the app's own browser window to sign in to this site.")
+        self.sign_in_button.setToolTip(logic.SIGN_IN_LINK_TOOLTIP)
 
         self.sign_in_note = CaptionLabel("", self)
         self.sign_in_note.setObjectName("signInNote")
         self.sign_in_note.setWordWrap(True)
-        self.sign_in_hint = CaptionLabel(logic.SIGN_IN_HINT_TEXT, self)
-        self.sign_in_hint.setObjectName("signInHint")
-        self.sign_in_hint.setWordWrap(True)
+        self.sign_in_note.hide()
 
         self.save_to_edit = LineEdit(self)
         self.save_to_edit.setObjectName("saveToEdit")
@@ -318,12 +314,11 @@ class DownloadPage(QWidget):
         sign_in_row.addWidget(self.use_sign_in_check)
         sign_in_row.addStretch(1)
         sign_in_row.addWidget(self.sign_in_button)
-        form.addRow(BodyLabel("Sign in", source), sign_in_row)
+        form.addRow("", sign_in_row)
         form.addRow(BodyLabel("Save to", source), self.save_to_edit)
         source_layout.addLayout(form)
         source_layout.addWidget(self.url_warning)
         source_layout.addWidget(self.sign_in_note)
-        source_layout.addWidget(self.sign_in_hint)
 
         # What to download
         what, what_layout = card("What to download")
@@ -473,7 +468,7 @@ class DownloadPage(QWidget):
         shows the origin the field holds now.
         """
         self._sign_in_available = url_valid
-        self.use_sign_in_check.setText(logic.sign_in_row_text(origin))
+        self.use_sign_in_check.setToolTip(logic.sign_in_check_tooltip(origin))
         # A programmatic tick must not read as the user choosing reuse.
         self.use_sign_in_check.blockSignals(True)
         try:
@@ -488,6 +483,7 @@ class DownloadPage(QWidget):
     def set_sign_in_note(self, text: str) -> None:
         """An outcome or guidance line under the Sign in row."""
         self.sign_in_note.setText(text)
+        self.sign_in_note.setVisible(bool(text))
 
     def sign_in_note(self) -> str:
         return self.sign_in_note.text()

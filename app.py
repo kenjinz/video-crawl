@@ -470,8 +470,7 @@ class MainWindow(FluentWindow):
         if site_profile.set_origin_enabled(self.config, url, checked):
             self._save_sign_in_origins()
         if not checked:
-            self.download_page.set_sign_in_note(
-                logic.sign_in_retained_text(origin))
+            self.download_page.set_sign_in_note("")
 
     def _on_signin_result(self, run_id: int, ok: bool) -> None:
         """One sign-in window completed; a stale id is ignored."""
@@ -486,9 +485,7 @@ class MainWindow(FluentWindow):
             self._refresh_sign_in()
             self.download_page.set_sign_in_note(logic.sign_in_saved_text(origin))
         else:
-            self.download_page.set_sign_in_note(
-                "The sign-in window did not finish. See the Activity log "
-                "for the reason, then try again.")
+            self.download_page.set_sign_in_note(logic.SIGN_IN_FAILED_TEXT)
 
     def _save_sign_in_origins(self) -> None:
         """Persist the enabled-origins list; a failure surfaces as a problem."""

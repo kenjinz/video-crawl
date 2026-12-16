@@ -14,7 +14,7 @@ import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QFocusEvent
 from PySide6.QtWidgets import QApplication, QPushButton
-from qfluentwidgets import FluentWindow, SegmentedItem
+from qfluentwidgets import CaptionLabel, FluentWindow, SegmentedItem
 
 import config
 from ui import logic as L
@@ -1002,9 +1002,57 @@ def test_exact_title_not_persisted(window):
 def test_signin_controls_exist_on_download_page(window):
     page = window.download_page
     assert page.sign_in_button is not None
-    assert page.sign_in_button.text() == "Sign in"
+    assert page.sign_in_button.text() == "Sign in…"
     assert page.use_sign_in_check is not None
     assert page.use_sign_in_check.text() == "Use saved sign-in"
+    page.set_url_text(URL)
+    window._refresh_sign_in()
+    assert page.use_sign_in_check.text() == "Use saved sign-in"
+    tip = page.use_sign_in_check.toolTip()
+    assert "example.com" in tip and "cannot verify" in tip
+
+
+def test_no_sign_in_hint_paragraph(window):
+    page = window.download_page
+    assert not hasattr(page, "sign_in_hint")
+    for label in page.findChildren(CaptionLabel):
+        assert "never your everyday Chrome" not in label.text()
+
+
+def test_sign_in_link_emits_signal_without_opening_a_url(
+        window, qtbot, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl",
+                        lambda url: opened.append(url) or True)
+    page = window.download_page
+    page.set_url_text(URL)
+    window._refresh_sign_in()
+    with qtbot.waitSignal(page.sign_in_clicked, timeout=500):
+        page.sign_in_button.click()
+    assert opened == []
+
+
+def test_sign_in_note_hidden_when_empty_and_cleared_on_untick(window):
+    page = window.download_page
+    page.set_url_text(URL)
+    window._refresh_sign_in()
+    assert page.sign_in_note.isHidden()
+    page.set_sign_in_note("something")
+    assert not page.sign_in_note.isHidden()
+    page.use_sign_in_check.setChecked(True)
+    page.use_sign_in_check.setChecked(False)
+    assert page.sign_in_note.text() == ""
+    assert page.sign_in_note.isHidden()
+
+
+def test_failed_signin_note_points_to_activity(window):
+    page = window.download_page
+    page.set_url_text(URL)
+    window._refresh_sign_in()
+    page.sign_in_button.click()
+    window._on_signin_result(window._signin_run_id, False)
+    assert page.sign_in_note.text() == L.SIGN_IN_FAILED_TEXT
 
 
 def test_signin_starts_with_valid_url_even_without_title(window):

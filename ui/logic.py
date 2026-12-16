@@ -59,38 +59,31 @@ MODE_RANGE = "range"
 # the user's everyday Chrome/Edge history stays untouched. The legacy
 # Settings field stays what it always was: a separate, shared profile for
 # every site that can affect ordinary history.
-SIGN_IN_HINT_TEXT = (
-    "Sign in opens the app's own browser window on a saved profile for this "
-    "site — never your everyday Chrome/Edge. Finish by closing that window. "
-    "The window keeps its own history, and the site can still record your "
-    "visit and playback. Settings' 'Chrome user data directory' is a "
-    "separate shared profile and can affect ordinary browser history.")
+SIGN_IN_CHECK_TEXT = "Use saved sign-in"
+SIGN_IN_LINK_TEXT = "Sign in…"
+SIGN_IN_LINK_TOOLTIP = ("Opens the app's own browser window (never your "
+                        "everyday browser). Close it when done.")
+SIGN_IN_FAILED_TEXT = ("The sign-in window did not finish. See Activity for "
+                       "the reason.")
 
 
-def sign_in_row_text(origin: str) -> str:
-    """The checkbox label for the current URL's origin."""
-    return f"Use saved sign-in: {origin}" if origin else "Use saved sign-in"
+def sign_in_check_tooltip(origin: str) -> str:
+    """The checkbox tooltip: what reuse means for the URL's origin."""
+    return (f"Reuse the app's saved sign-in for {origin or 'this site'}. The "
+            "app cannot verify you are signed in, and some sites expire "
+            "sessions: if the site still asks, sign in again.")
 
 
 def sign_in_window_open_text(origin: str) -> str:
     """Shown while the sign-in window is open."""
-    return (f"Sign-in window open for {origin} — sign in as usual, then "
-            "close that window to finish.")
+    return f"Sign-in window open for {origin} — close it when done."
 
 
 def sign_in_saved_text(origin: str) -> str:
     """Normal sign-in completion: the window closed, reuse is offered,
     and no verified claim is ever made."""
-    return (f"Sign-in window closed for {origin}. Tick 'Use saved "
-            "sign-in' to reuse it in downloads — it stays off until you "
-            "tick it. The app cannot verify you are signed in, and some "
-            "sites expire sessions: if the site still asks, sign in again.")
-
-
-def sign_in_retained_text(origin: str) -> str:
-    """Unticking: reuse off, the local profile stays on the machine."""
-    return (f"Reuse is off for {origin}. The saved profile stays on this "
-            "PC — tick 'Use saved sign-in' to use it again.")
+    return (f"Sign-in window closed for {origin}. Tick Use saved sign-in to "
+            "reuse it.")
 
 
 @dataclass
