@@ -6,7 +6,7 @@ title, and for the active video a determinate bar and percent). All state
 lives in the model; this widget only mirrors it.
 """
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel, CaptionLabel, FluentIcon, IconWidget, ProgressBar, ScrollArea,
@@ -253,6 +253,12 @@ class ProgressView(QWidget):
         def scroll() -> None:
             row = self.row_widget(key)  # None if a reset removed it
             if row is not None and row.isVisible():
+                # A group added in the same burst may not be placed yet:
+                # its layout request, and the scroll area's resize of the
+                # content that follows from it, are still queued. Run them
+                # now so the row's position and the scroll range are real.
+                QCoreApplication.sendPostedEvents(
+                    None, QEvent.Type.LayoutRequest)
                 self.scroll.ensureWidgetVisible(row, 0, 0)
 
         QTimer.singleShot(0, self, scroll)

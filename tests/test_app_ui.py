@@ -1306,3 +1306,33 @@ def test_progress_after_stop_request_keeps_stop_text(window):
     window.bridge.progress.emit(
         run_id, {"kind": "video", "id": (1, 0), "state": "done"})
     assert page.status() == L.STOP_REQUESTED
+
+
+def test_active_row_scrolls_into_view_right_after_its_page_event(qtbot):
+    # The normal start of a real page: its page event and its first active
+    # event arrive back to back, before the layout has placed the new group.
+    from ui.progress_view import ProgressView
+
+    view = ProgressView()
+    qtbot.addWidget(view)
+    view.resize(500, 200)
+    view.show()
+    qtbot.wait(30)
+
+    for n, count in ((1, 12), (2, 12)):
+        view.apply(_page_event(n, count))
+        for i in range(count):
+            state = "failed" if (n, i) == (2, 5) else "done"
+            view.apply({"kind": "video", "id": (n, i), "state": "active"})
+            view.apply({"kind": "video", "id": (n, i), "state": state})
+    view.apply(_page_event(3, 7))
+    view.apply({"kind": "video", "id": (3, 4), "state": "active"})
+    qtbot.wait(300)
+
+    bar = view.scroll.verticalScrollBar()
+    assert bar.value() > 0
+    row = view.row_widget((3, 4))
+    viewport = view.scroll.viewport()
+    top = row.mapTo(viewport, row.rect().topLeft()).y()
+    bottom = row.mapTo(viewport, row.rect().bottomLeft()).y()
+    assert 0 <= top and bottom <= viewport.height()
