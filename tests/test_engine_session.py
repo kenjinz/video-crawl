@@ -7,6 +7,7 @@ only: no window, no outside site.
 
 import pytest
 
+from analyzer.crawl import PageResult
 from engine.session import DESKTOP_UA, EngineSession, build_browser_config
 
 
@@ -25,8 +26,117 @@ def test_browser_config_uses_profile_dir(tmp_path):
     assert bc.user_data_dir == str(tmp_path)
 
 
+def test_browser_config_is_headless_for_every_download_configuration(tmp_path):
+    # Spec G1 / plan item 4: even a signed run that reuses a persistent
+    # profile must stay headless. The visible window exists only in signin.py.
+    sp = pytest.importorskip("engine.site_profile")
+    signed = {"signin_origins": ["https://example.com"],
+              sp.RUNTIME_ORIGIN_KEY: "https://example.com",
+              "chrome_user_data_dir": str(tmp_path)}
+    for config in ({}, {"chrome_user_data_dir": str(tmp_path)}, signed):
+        assert build_browser_config(config).headless is True
+
+
+def test_browser_config_signed_origin_uses_dedicated_profile_dir():
+    sp = pytest.importorskip("engine.site_profile")
+    origin = "https://example.com"
+    bc = build_browser_config({"signin_origins": [origin]}, url=origin + "/video/a/")
+    assert bc.headless is True
+    assert bc.use_persistent_context is True
+    assert bc.user_data_dir == str(sp.profile_dir(origin))
+
+
+def test_browser_config_signed_via_runtime_origin():
+    # The engine resolves the dedicated profile from the private runtime
+    # origin on the run's snapshot (no url argument), as the app's flows do.
+    sp = pytest.importorskip("engine.site_profile")
+    origin = "https://example.com"
+    bc = build_browser_config(
+        {"signin_origins": [origin], sp.RUNTIME_ORIGIN_KEY: origin})
+    assert bc.use_persistent_context is True
+    assert bc.user_data_dir == str(sp.profile_dir(origin))
+
+
+def test_browser_config_opt_in_overrides_legacy_profile(tmp_path):
+    sp = pytest.importorskip("engine.site_profile")
+    origin = "https://example.com"
+    bc = build_browser_config(
+        {"signin_origins": [origin], sp.RUNTIME_ORIGIN_KEY: origin,
+         "chrome_user_data_dir": str(tmp_path)})
+    assert bc.user_data_dir == str(sp.profile_dir(origin))
+    assert bc.user_data_dir != str(tmp_path)
+
+
+def test_browser_config_public_keeps_legacy_profile(tmp_path):
+    # A public run (no opt-in) keeps any explicitly configured legacy override.
+    bc = build_browser_config({"chrome_user_data_dir": str(tmp_path)})
+    assert bc.use_persistent_context is True
+    assert bc.user_data_dir == str(tmp_path)
+
+
+def test_browser_config_no_persistent_directory_by_default():
+    # No opt-in, no legacy override -> the temp (non-persistent) profile.
+    bc = build_browser_config({})
+    assert bc.use_persistent_context is False
+
+
+async def test_signed_session_rejects_other_origin_before_jar_call():
+    # A signed run serves exactly one origin: a target outside it is rejected
+    # before the browser jar is queried, so an unrelated host can never pull
+    # the signed session's cookies (and the jar is not even touched).
+    sp = pytest.importorskip("engine.site_profile")
+    origin = "https://example.com"
+    config = {sp.CONFIG_ORIGIN_LIST_KEY: [origin],
+              sp.RUNTIME_ORIGIN_KEY: origin}
+
+    calls = []
+
+    class _FakeContext:
+        async def cookies(self, urls):
+            calls.append(urls)
+            return [{"name": "sid", "value": "1", "domain": "example.com",
+                     "path": "/"}]
+
+    session = EngineSession(config, lambda _m: None)
+    session._context = _FakeContext()
+
+    # Different origins — a subdomain (a Domain cookie must not leak to it),
+    # another host, a changed port, another scheme, and an invalid URL — all
+    # return [] without touching the jar.
+    assert await session.cookies("https://child.example.com/video/one/") == []
+    assert await session.cookies("https://other.com/video/one/") == []
+    assert await session.cookies("https://example.com:8080/video/one/") == []
+    assert await session.cookies("http://example.com/video/one/") == []
+    assert await session.cookies("not-a-url") == []
+    assert calls == []
+
+    # The signed origin itself still queries the jar and returns its cookies.
+    assert await session.cookies("https://example.com/video/one/") != []
+    assert calls == [["https://example.com/video/one/"]]
+
+
 def _log(_msg):
     pass
+
+
+@pytest.mark.parametrize(("html", "expected_scans"), [
+    ('<ul id="mostRecentVideosSection"><li class="videoBox">'
+     '<a href="/view_video.php?viewkey=abc">Example</a></li></ul>', [False]),
+    ('<ul><li><a href="/watch/example">Example</a></li></ul>', [False, True]),
+])
+async def test_creator_listing_scans_only_when_layout_needs_it(monkeypatch, html, expected_scans):
+    session = EngineSession({}, _log)
+    url = "https://video.example.test/model/test-creator/videos"
+    scans = []
+
+    async def render_listing(requested_url, *, scan_full_page):
+        scans.append(scan_full_page)
+        return PageResult(requested_url, True, 200, html, html, "")
+
+    monkeypatch.setattr(session, "_render_listing", render_listing)
+
+    assert (await session.render(url)).success
+    assert scans == expected_scans
 
 
 @pytest.mark.integration

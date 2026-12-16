@@ -470,6 +470,66 @@ async def test_run_with_marker_first_uses_full_marker_label_as_candidate():
     assert marker_range.marker_run_is_complete(summary)
 
 
+def _watched_card_html(slug, label):
+    return _card_html(slug, label).replace("<a href=", '<a data-is-watched="1" href=')
+
+
+async def test_watched_marker_ends_scan_after_mixed_predecessors():
+    async def render(url):
+        return _listing_page(url, "".join([
+            _watched_card_html("alpha", "Alpha"),
+            _card_html("bravo", "Bravo"),
+            _card_html("charlie", "Charlie"),
+            _watched_card_html("marker", "Marker Title"),
+            _card_html("older", "Older"),
+        ]))
+
+    dl = _dl()
+    with _engine(render):
+        scan = await dl.scan(_LISTING, "Marker Title", max_pages=1)
+        assert scan.matched and scan.marker.watched
+        assert [card.text for card in scan.to_download] == ["Bravo", "Charlie"]
+        assert scan.watched_skipped == 1
+        result = await dl.download(scan)
+
+    assert _Resolver.fetched == [_vid("bravo"), _vid("charlie")]
+    assert (result["total"], result["completed"], result["failed"], result["skipped"]) == (
+        2, 2, 0, 0,
+    )
+    assert result["watched_skipped"] == 1
+    assert result["checkpoint_candidate"] == "Bravo"
+    assert marker_range.marker_run_is_complete(result)
+
+
+@pytest.mark.parametrize("predecessor,stop,expected_candidate", [
+    (False, False, "Marker Title"),
+    (True, False, ""),
+    (True, True, ""),
+    (False, True, ""),
+])
+async def test_watched_marker_with_empty_queue_respects_checkpoint_guards(
+    predecessor, stop, expected_candidate,
+):
+    async def render(url):
+        before = _watched_card_html("alpha", "Alpha") if predecessor else ""
+        return _listing_page(url, before + _watched_card_html("marker", "Marker Title"))
+
+    dl = _dl()
+    with _engine(render):
+        scan = await dl.scan(_LISTING, "Marker Title", max_pages=1)
+        assert scan.matched and scan.to_download == []
+        if stop:
+            dl.request_stop()
+        result = await dl.download(scan)
+
+    assert _Resolver.fetched == []
+    assert result["reason"] == ("stopped" if stop else "matched")
+    assert result["total"] == result["skipped"] == 0
+    assert result["watched_skipped"] == int(predecessor)
+    assert result["checkpoint_candidate"] == expected_candidate
+    assert marker_range.marker_run_is_complete(result) is bool(expected_candidate)
+
+
 async def test_unmatched_run_reports_no_checkpoint_candidate():
     with _engine(_pages([("a", "[X] Alpha")])):
         summary = await _dl().run(_LISTING, "missing", max_pages=1)
@@ -527,3 +587,70 @@ async def test_scan_skips_card_already_seen_on_earlier_page():
         result = await _dl().scan(_LISTING, "Marker", max_pages=50)
     assert result.matched
     assert [c.detail_url for c in result.to_download] == [_vid("a"), _vid("b"), _vid("c")]
+
+
+# --- Sign-in wall: a signed scan fails closed without a download -------------
+
+_SIGNED_CFG = dict(_CFG, signin_origins=["https://example-site.com"])
+
+
+def _login_form(url):
+    html = ('<html><body><form action="/login">'
+            '<input type="password" name="p"></form></body></html>')
+    return PageResult(url=url, success=True, status_code=200, html=html,
+                      raw_html=html, markdown="")
+
+
+async def test_scan_signin_wall_fails_closed():
+    async def render(url):
+        return _login_form(url)
+
+    with _engine(render):
+        summary = await _dl(_SIGNED_CFG).run(_LISTING, "anything")
+    assert summary["matched"] is False
+    assert summary["reason"] == "signin_required"
+    assert _Resolver.fetched == []
+    assert not marker_range.marker_run_is_complete(summary)
+
+
+async def test_public_scan_wall_keeps_normal_failure():
+    async def render(url):
+        return _login_form(url)
+
+    with _engine(render):
+        summary = await _dl(_CFG).run(_LISTING, "anything")
+    assert summary["reason"] != "signin_required"
+    assert summary["matched"] is False
+    assert _Resolver.fetched == []
+
+
+async def test_wall_in_download_sets_signin_required_and_stops_retries():
+    from engine.signin import SignInWallError
+    calls = []
+
+    def raise_wall(card):
+        calls.append(card.detail_url)
+        raise SignInWallError("This site requires sign-in. ...")
+
+    _Resolver.on_fetch = raise_wall
+    with _engine(_pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")])):
+        summary = await _dl(_SIGNED_CFG).run(_LISTING, "bravo")
+    assert summary["reason"] == "signin_required"
+    assert summary["completed"] == 0
+    assert len(calls) == 1                 # no six-retry loop on a wall
+    assert not marker_range.marker_run_is_complete(summary)
+
+
+async def test_signed_download_failure_redacts_detail_url():
+    # A signed job's Activity output never carries the full video detail URL
+    # (which can embed tokens): the failed-video line redacts it to the origin.
+    from engine import site_profile
+    logs = []
+    cfg = dict(_SIGNED_CFG,
+               **{site_profile.RUNTIME_ORIGIN_KEY: "https://example-site.com"})
+    _Resolver.plan = {_vid("a"): [Outcome(False, "", "Download failed")] * 6}
+    dl = MarkerRangeDownloader(cfg, log_callback=logs.append)
+    with _engine(_pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")])):
+        summary = await dl.run(_LISTING, "bravo")
+    assert summary["failed"] == 1
+    assert not any(_vid("a") in line for line in logs)

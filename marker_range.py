@@ -13,10 +13,13 @@ from dataclasses import dataclass, field
 from typing import List, Optional
 
 from config import recorded_card_text
+from engine import site_profile
 from engine.naming import NameAllocator
 from engine.reader import Card, analyze_site, page_url, read_cards
 from engine.resolver import VideoResolver
 from engine.session import EngineSession
+from engine.signin import SIGN_IN_WALL_MESSAGE, SignInWallError
+from engine.site_profile import is_sign_in_wall
 
 _MAX_VIDEO_ATTEMPTS = 6
 
@@ -92,7 +95,9 @@ class MarkerScanResult:
     to_download: List[Card] = field(default_factory=list)
     pages_scanned: int = 0
     reason: str = ""       # "matched" | "not_understood" | "empty_page" |
-                           # "cap_reached" | "render_failed" | "stopped"
+                           # "cap_reached" | "render_failed" | "stopped" |
+                           # "signin_required" (a confirmed login wall)
+    watched_skipped: int = 0  # watched predecessors omitted from the queue
 
     @property
     def first_card(self):
@@ -124,11 +129,15 @@ class MarkerRangeDownloader:
             return override
         return int(self.config.get("marker_scan_max_pages", 50))
 
-    async def _render_twice(self, session, url: str, n: int):
+    async def _render_twice(self, session, url: str, n: int, signed: bool = False):
         """Render with one retry: a transient failure is not the catalog's end."""
         page = await session.render(url)
         if not page.success and not self._stop_requested:
-            self.log(f"[scan] page {n} render failed ({page.error}); retrying...")
+            if signed:
+                # Render error text can embed the tokenized URL.
+                self.log(f"[scan] page {n} render failed; retrying...")
+            else:
+                self.log(f"[scan] page {n} render failed ({page.error}); retrying...")
             page = await session.render(url)
         return page
 
@@ -142,12 +151,14 @@ class MarkerRangeDownloader:
 
         cap = self._max_pages(max_pages)
         delay = (self.config.get("pagination") or {}).get("delay_between_pages", 0) / 1000.0
+        signed = site_profile.is_enabled(self.config, category_url)
         to_download: list = []
         pages_scanned = 0
         model = None
         page = None
         previous_first = ""
         seen: set = set()  # every video URL scanned so far, so none is queued twice
+        watched_skipped = 0  # watched predecessors counted past, never queued
 
         for n in range(1, cap + 1):
             if self._stop_requested:
@@ -155,12 +166,20 @@ class MarkerRangeDownloader:
 
             if n == 1:
                 url = category_url
-                self.log(f"[scan] page {n}: {url}")
-                page = await self._render_twice(session, url, n)
+                if signed:
+                    # A signed listing URL can carry tokens: the origin
+                    # says enough, and the page number tells the rest.
+                    self.log(f"[scan] page {n}: {site_profile.log_safe_url(url)}")
+                else:
+                    self.log(f"[scan] page {n}: {url}")
+                page = await self._render_twice(session, url, n, signed)
             elif model.pagination == "template":
                 url = page_url(category_url, n, model.template)
-                self.log(f"[scan] page {n}: {url}")
-                page = await self._render_twice(session, url, n)
+                if signed:
+                    self.log(f"[scan] page {n}: {site_profile.log_safe_url(url)}")
+                else:
+                    self.log(f"[scan] page {n}: {url}")
+                page = await self._render_twice(session, url, n, signed)
             elif model.pagination == "click":
                 self.log(f"[scan] page {n}: clicking to it")
                 page = await session.click_next(n, previous_first)
@@ -172,6 +191,13 @@ class MarkerRangeDownloader:
                 return MarkerScanResult(False, None, [], pages_scanned, "empty_page")
             pages_scanned += 1
             self._progress["scanned"] = pages_scanned
+
+            if signed and is_sign_in_wall(page):
+                # A confirmed login wall is its own fail-closed outcome, not
+                # a misread site or a broken render; nothing is downloaded.
+                self.log(f"ERROR: {SIGN_IN_WALL_MESSAGE}")
+                return MarkerScanResult(False, None, [], pages_scanned,
+                                        "signin_required")
 
             if self._stop_requested:
                 return MarkerScanResult(False, None, [], pages_scanned, "stopped")
@@ -209,8 +235,14 @@ class MarkerRangeDownloader:
                     self._progress["queued"] = len(to_download)
                     self.log(f"[scan] marker matched on page {n} "
                              f"position {card.position}: {card.text}")
-                    return MarkerScanResult(True, card, to_download, pages_scanned, "matched")
-                to_download.append(card)
+                    return MarkerScanResult(True, card, to_download, pages_scanned,
+                                            "matched", watched_skipped=watched_skipped)
+                # At the queue boundary only: a watched predecessor is
+                # counted and omitted, never fetched.
+                if card.watched:
+                    watched_skipped += 1
+                else:
+                    to_download.append(card)
 
             if n < cap and delay:
                 await asyncio.sleep(delay)
@@ -223,11 +255,21 @@ class MarkerRangeDownloader:
         cards = result.to_download if result.matched else []
         summary = {"matched": result.matched, "completed": 0,
                    "failed": 0, "failures": [], "skipped": 0, "total": len(cards),
+                   "watched_skipped": result.watched_skipped if result.matched else 0,
                    "checkpoint_candidate": "", "pages_scanned": result.pages_scanned,
                    "reason": result.reason, "downloads": []}
-        if result.matched and not cards:
-            summary["checkpoint_candidate"] = result.marker.text
+        if result.matched and result.watched_skipped:
+            self.log(f"[dl] {result.watched_skipped} watched video(s) skipped "
+                     "before the marker.")
         if not cards:
+            if self._stop_requested:
+                # A stop is honored before an empty queue too: the run is
+                # stopped and nothing advances.
+                summary["reason"] = "stopped"
+                return summary
+            if result.matched and not result.watched_skipped:
+                # Nothing before the marker: it is itself the checkpoint.
+                summary["checkpoint_candidate"] = result.marker.text
             return summary
         if session is None:
             async with EngineSession(self.config, self.log) as own:
@@ -236,6 +278,7 @@ class MarkerRangeDownloader:
 
     async def _download(self, cards: List[Card], summary: dict, session) -> dict:
         resolver = VideoResolver(session, self.config, self.log, NameAllocator())
+        signed_job = bool(site_profile.runtime_origin(self.config))
         for card in cards:
             if self._stop_requested:
                 break
@@ -246,8 +289,19 @@ class MarkerRangeDownloader:
                     break
                 try:
                     outcome = await resolver.fetch(card)
+                except SignInWallError:
+                    # A confirmed wall (detected on a signed detail page, or
+                    # yt-dlp naming the account requirement itself): no
+                    # retries, no further downloads, guidance out.
+                    self.log(f"ERROR: {SIGN_IN_WALL_MESSAGE}")
+                    summary["reason"] = "signin_required"
+                    return summary
                 except Exception as exc:  # noqa: BLE001 - retried like any failure
-                    self.log(f"[dl] Error for {card.detail_url}: {exc}")
+                    if signed_job:
+                        # Exception text can embed the tokenized card URL.
+                        self.log("[dl] Error: this video could not be processed")
+                    else:
+                        self.log(f"[dl] Error for {card.detail_url}: {exc}")
                     outcome = None
                 if outcome is not None and outcome.ok:
                     if summary["completed"] == 0:
@@ -267,8 +321,15 @@ class MarkerRangeDownloader:
             else:
                 summary["failures"].append({
                     "title": card.text, "reason": reason, "url": card.detail_url})
-                self.log(f"[dl] FAILED after {_MAX_VIDEO_ATTEMPTS} attempts: "
-                         f"{card.text} — {reason} ({card.detail_url})")
+                if signed_job:
+                    # A signed card URL can carry tokens: the origin says
+                    # enough; the structured summary keeps the full URL.
+                    self.log(f"[dl] FAILED after {_MAX_VIDEO_ATTEMPTS} attempts: "
+                             f"{card.text} — {reason} "
+                             f"({site_profile.log_safe_url(card.detail_url)})")
+                else:
+                    self.log(f"[dl] FAILED after {_MAX_VIDEO_ATTEMPTS} attempts: "
+                             f"{card.text} — {reason} ({card.detail_url})")
                 summary["failed"] += 1
                 self._progress["failed"] = summary["failed"]
 
@@ -293,7 +354,7 @@ class MarkerRangeDownloader:
             if scan.matched:
                 self.log(f"Marker matched: '{scan.marker.text}'. "
                          f"Downloading {len(scan.to_download)} video(s).")
-            elif scan.reason != "stopped":
+            elif scan.reason not in ("stopped", "signin_required"):
                 self.log(f"Marker '{query}' not found after scanning "
                          f"{scan.pages_scanned} page(s) — downloading nothing.")
             summary = await self.download(scan, session)

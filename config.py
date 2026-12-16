@@ -26,6 +26,10 @@ DEFAULT_CONFIG = {
     "download_dir": "C:\\Downloads\\Videos",
     "url_history": [],
     "chrome_user_data_dir": "",
+    # Origins whose saved sign-in (dedicated app profile) a run may reuse.
+    # Opt-in metadata only — no cookies, credentials or profile paths.
+    # Engine helpers in engine/site_profile.py read and write this list.
+    "signin_origins": [],
     "yt_dlp_format": "bv*+ba/b",
     "yt_dlp_merge_format": "mp4",
     "timeout_page_load": 60000,

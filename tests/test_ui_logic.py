@@ -164,6 +164,10 @@ def test_checkpoint_text():
     ("  example.com/a/  ", "https://example.com/a/"),
     ("https://example.com/a/", "https://example.com/a/"),
     ("http://example.com/a/", "http://example.com/a/"),
+    ("HTTPS://example.com/a/", "HTTPS://example.com/a/"),
+    ("HTTP://Example.COM/a/", "HTTP://Example.COM/a/"),
+    ("ftp://example.com/x", "ftp://example.com/x"),
+    ("file:///etc/passwd", "file:///etc/passwd"),
     ("", ""),
     ("   ", ""),
 ])
@@ -266,6 +270,35 @@ def summary(**overrides):
 ])
 def test_marker_result_text_branches(s, expected):
     assert L.marker_result_text(s) == expected
+
+
+@pytest.mark.parametrize("requested", [1, 3])
+def test_watched_only_range_reports_the_count(requested):
+    text = L.download_result_text(
+        result(videos_found=2, watched_skipped=2), make_run(pages=requested),
+    )
+    assert "2 already watched" in text
+    assert "No videos found." not in text
+
+
+def test_watched_only_marker_result_reports_the_count():
+    text = L.marker_result_text(summary(watched_skipped=2))
+    assert "2 already watched" in text
+    assert "No new videos since the marker." not in text
+
+
+def test_stopped_results_keep_watched_and_unfinished_counts_separate():
+    range_text = L.download_result_text(
+        result(downloaded=["a"], skipped=["b"], videos_found=5, watched_skipped=3),
+        make_run(pages=1, stop="requested"),
+    )
+    marker_text = L.marker_result_text(
+        summary(reason="stopped", completed=1, skipped=1, total=2, watched_skipped=3),
+    )
+    for text in (range_text, marker_text):
+        assert text.startswith("Stopped:")
+        assert "1 unfinished" in text
+        assert "3 already watched" in text
 
 
 @pytest.mark.parametrize("s,base", [

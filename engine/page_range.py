@@ -8,10 +8,13 @@ import asyncio
 from typing import List, Optional
 
 from analyzer.crawl import PageResult
+from engine import site_profile
 from engine.naming import NameAllocator
 from engine.reader import Card, SiteModel, analyze_site, page_url, read_cards
 from engine.resolver import VideoResolver
 from engine.session import EngineSession
+from engine.signin import SIGN_IN_WALL_MESSAGE, SignInWallError
+from engine.site_profile import is_sign_in_wall
 
 
 class PageRangeRun:
@@ -29,19 +32,43 @@ class PageRangeRun:
         self._stop = True
         self.log("Stop requested - will finish current video then stop")
 
+    def _stop_for_sign_in_wall(self, results: dict) -> None:
+        """A confirmed login wall: guidance out; nothing else proceeds.
+
+        The run fails closed with what it already has, the checkpoint never
+        advances, and a public run never reaches this path.
+        """
+        self.log(f"ERROR: {SIGN_IN_WALL_MESSAGE}")
+        results["signin_required"] = True
+
     async def run(self, page_url_in: str) -> dict:
         results = {"page_url": page_url_in, "videos_found": 0, "downloaded": [],
                    "failed": [], "skipped": [], "pages_processed": 0, "downloads": [],
-                   "checkpoint_candidate": ""}
+                   "checkpoint_candidate": "", "watched_skipped": 0}
         pagination = self.config.get("pagination") or {}
         start = max(1, int(pagination.get("start_page", 1)))
         end = max(start, int(pagination.get("end_page", start)))
+        signed = site_profile.is_enabled(self.config, page_url_in)
 
         async with self.session_cls(self.config, self.log) as session:
-            self.log(f"Reading: {page_url_in}")
+            if signed:
+                # A signed job never logs a raw URL: query, fragment,
+                # credentials or a tokenized path never ride along.
+                self.log(f"Reading: {site_profile.log_safe_url(page_url_in)}")
+            else:
+                self.log(f"Reading: {page_url_in}")
             first = await session.render(page_url_in)
+            if signed and is_sign_in_wall(first):
+                # Before listing analysis: a confirmed wall is not a site we
+                # "could not understand", and it never downloads anything.
+                self._stop_for_sign_in_wall(results)
+                return results
             if not first.success:
-                self.log(f"ERROR loading page: {first.error}")
+                if signed:
+                    # Render error text can embed the tokenized URL.
+                    self.log("ERROR loading page: details withheld")
+                else:
+                    self.log(f"ERROR loading page: {first.error}")
                 return results
             model = analyze_site(first, self.config)
             if not model.confident:
@@ -55,6 +82,9 @@ class PageRangeRun:
                     self.log(f"Stopped by user before page {start}")
                 else:
                     self.log(f"ERROR: Could not reach page {start} — downloading nothing.")
+                return results
+            if signed and is_sign_in_wall(current):
+                self._stop_for_sign_in_wall(results)
                 return results
             if start != end:
                 self.log(f"Pagination enabled: pages {start} to {end}")
@@ -80,10 +110,24 @@ class PageRangeRun:
                     self.log(f"Skipping {len(cards) - len(fresh)} video(s) already "
                              "seen on an earlier page.")
                 seen.update(c.detail_url for c in fresh)
-                if n == 1 and fresh:
-                    newest = fresh[0]
+                # Watched cards stay found and seen, but only eligible ones
+                # are download work: stop remainders, video markers, delays,
+                # failures and records cover real work only.
+                eligible = [c for c in fresh if not c.watched]
+                watched_now = len(fresh) - len(eligible)
+                results["videos_found"] += len(fresh)
+                if watched_now:
+                    results["watched_skipped"] += watched_now
+                    self.log(f"Skipping {watched_now} watched video(s) on this page.")
+                if n == 1 and eligible:
+                    newest = eligible[0]
                 self.log(f"\n{'=' * 50}\nPAGE {n} of {end}\n{'=' * 50}")
-                await self._download_page(resolver, fresh, results)
+                if not fresh:
+                    self.log("No video links found on this page.")
+                elif eligible:
+                    await self._download_page(resolver, eligible, results, signed)
+                if results.get("signin_required"):
+                    return results
                 results["pages_processed"] += 1
                 previous_first = cards[0].detail_url if cards else previous_first
                 if self._stop or n == end:
@@ -97,12 +141,17 @@ class PageRangeRun:
                     else:
                         self.log(f"Could not reach page {n + 1}. Stopping pagination.")
                     break
+                if signed and is_sign_in_wall(current):
+                    self._stop_for_sign_in_wall(results)
+                    return results
 
         # Like Download up to title, the title point only moves after a complete
         # run: from page 1 (else it could move backwards), not stopped, and with
         # every video downloaded, so nothing newer than it is left behind.
+        # A confirmed sign-in wall always blocks it.
         if (newest is not None and not self._stop and not results["failed"]
-                and not results["skipped"] and newest.detail_url in results["downloaded"]):
+                and not results["skipped"] and not results.get("signin_required")
+                and newest.detail_url in results["downloaded"]):
             results["checkpoint_candidate"] = newest.text
         self._summary(results)
         return results
@@ -130,10 +179,11 @@ class PageRangeRun:
             return page
         return None
 
-    async def _download_page(self, resolver, cards: List[Card], results: dict) -> None:
-        results["videos_found"] += len(cards)
+    async def _download_page(self, resolver, cards: List[Card], results: dict,
+                             signed: bool = False) -> None:
+        # videos_found is counted by the caller: every fresh card is found,
+        # even one this run skips as already watched.
         if not cards:
-            self.log("No video links found on this page.")
             return
         delay = self.config.get("timeout_between_videos", 3000) / 1000
         for i, card in enumerate(cards):
@@ -143,11 +193,26 @@ class PageRangeRun:
                 results["skipped"].extend(remaining)
                 return
             self.log(f"\n--- Video {i + 1}/{len(cards)} ---")
-            self.log(f"URL: {card.detail_url}")
+            if signed:
+                # A signed card URL can carry tokens: the origin says enough.
+                self.log(f"URL: {site_profile.log_safe_url(card.detail_url)}")
+            else:
+                self.log(f"URL: {card.detail_url}")
             try:
                 outcome = await resolver.fetch(card)
+            except SignInWallError:
+                # A confirmed wall (detected on a signed page, or yt-dlp
+                # naming the account requirement itself) is not one failed
+                # video: the run ends with its guidance, nothing
+                # else downloads and the checkpoint stays where it was.
+                self._stop_for_sign_in_wall(results)
+                return
             except Exception as exc:  # noqa: BLE001 - one video must not end the run
-                self.log(f"  ERROR: {exc}")
+                if signed:
+                    # Exception text can embed the tokenized card URL.
+                    self.log("  ERROR: this video could not be processed")
+                else:
+                    self.log(f"  ERROR: {exc}")
                 outcome = None
             if outcome is not None and outcome.ok:
                 results["downloaded"].append(card.detail_url)
@@ -169,4 +234,5 @@ class PageRangeRun:
         self.log(f"  Downloaded:      {len(results['downloaded'])}")
         self.log(f"  Failed:          {len(results['failed'])}")
         self.log(f"  Skipped:         {len(results['skipped'])}")
+        self.log(f"  Watched skipped: {results['watched_skipped']}")
         self.log(f"{'=' * 50}")
