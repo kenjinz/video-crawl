@@ -181,7 +181,6 @@ class DownloadPage(QWidget):
         # A text link, not a URL: it has no target, so clicking only emits.
         self.sign_in_button = HyperlinkButton("", logic.SIGN_IN_LINK_TEXT, self)
         self.sign_in_button.setObjectName("signInButton")
-        self.sign_in_button.setToolTip(logic.SIGN_IN_LINK_TOOLTIP)
 
         self.sign_in_note = CaptionLabel("", self)
         self.sign_in_note.setObjectName("signInNote")

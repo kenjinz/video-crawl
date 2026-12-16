@@ -59,19 +59,15 @@ MODE_RANGE = "range"
 # the user's everyday Chrome/Edge history stays untouched. The legacy
 # Settings field stays what it always was: a separate, shared profile for
 # every site that can affect ordinary history.
-SIGN_IN_CHECK_TEXT = "Use saved sign-in"
+SIGN_IN_CHECK_TEXT = "Saved sign-in"
 SIGN_IN_LINK_TEXT = "Sign in…"
-SIGN_IN_LINK_TOOLTIP = ("Opens the app's own browser window (never your "
-                        "everyday browser). Close it when done.")
 SIGN_IN_FAILED_TEXT = ("The sign-in window did not finish. See Activity for "
                        "the reason.")
 
 
 def sign_in_check_tooltip(origin: str) -> str:
-    """The checkbox tooltip: what reuse means for the URL's origin."""
-    return (f"Reuse the app's saved sign-in for {origin or 'this site'}. The "
-            "app cannot verify you are signed in, and some sites expire "
-            "sessions: if the site still asks, sign in again.")
+    """The checkbox tooltip: the origin whose saved sign-in is reused."""
+    return f"Use saved sign-in for {origin or 'this site'}"
 
 
 def sign_in_window_open_text(origin: str) -> str:
@@ -82,7 +78,7 @@ def sign_in_window_open_text(origin: str) -> str:
 def sign_in_saved_text(origin: str) -> str:
     """Normal sign-in completion: the window closed, reuse is offered,
     and no verified claim is ever made."""
-    return (f"Sign-in window closed for {origin}. Tick Use saved sign-in to "
+    return (f"Sign-in window closed for {origin}. Tick Saved sign-in to "
             "reuse it.")
 
 

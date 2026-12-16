@@ -58,25 +58,24 @@ Progress source:
 
 ```
 URL      [ https://example.com/videos/            ▾ ]
-         [✓] Use saved sign-in               Sign in…
+         [✓] Saved sign-in                   Sign in…
 Save to  [ C:\Downloads\Videos                   📁 ]
 ```
 
 - The row has no form label; it sits under the URL field (form row with an
   empty label, aligned with the fields).
-- Checkbox text is just "Use saved sign-in"; the origin moves into its
-  tooltip ("Reuse the app's saved sign-in for example.com").
-- "Sign in" becomes a `HyperlinkButton`-style text link "Sign in…" with a
-  tooltip carrying one short sentence: "Opens the app's own browser window
-  (never your everyday browser). Close it when done."
+- Checkbox text is just "Saved sign-in"; the origin moves into its
+  tooltip ("Use saved sign-in for https://example.com").
+- "Sign in" becomes a `HyperlinkButton`-style text link "Sign in…" with no
+  tooltip (owner review, 2026-12-16: it was redundant).
 - `SIGN_IN_HINT_TEXT` and the `sign_in_hint` label are removed.
 - `sign_in_note` stays as a single caption line, hidden when empty, with
   shorter texts:
   - window open: "Sign-in window open for {origin} — close it when done."
-  - window closed: "Sign-in window closed for {origin}. Tick Use saved
-    sign-in to reuse it." — no claim that the sign-in worked. The caveat
-    (the app cannot verify sign-in; sites expire sessions, sign in again if
-    asked) moves into the checkbox tooltip.
+  - window closed: "Sign-in window closed for {origin}. Tick Saved
+    sign-in to reuse it." — no claim that the sign-in worked. The old
+    caveat (cannot verify sign-in; sites expire sessions) was dropped on
+    owner review to keep the tooltip short.
   - retained (unticked): no note (cleared).
   - failure text: one line, same shape.
 - Enable/disable rules, signals and tab order stay as they are.

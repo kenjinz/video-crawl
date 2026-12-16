@@ -1004,12 +1004,13 @@ def test_signin_controls_exist_on_download_page(window):
     assert page.sign_in_button is not None
     assert page.sign_in_button.text() == "Sign in…"
     assert page.use_sign_in_check is not None
-    assert page.use_sign_in_check.text() == "Use saved sign-in"
+    assert page.use_sign_in_check.text() == "Saved sign-in"
+    assert page.sign_in_button.toolTip() == ""
     page.set_url_text(URL)
     window._refresh_sign_in()
-    assert page.use_sign_in_check.text() == "Use saved sign-in"
-    tip = page.use_sign_in_check.toolTip()
-    assert "example.com" in tip and "cannot verify" in tip
+    assert page.use_sign_in_check.text() == "Saved sign-in"
+    assert page.use_sign_in_check.toolTip() == (
+        "Use saved sign-in for https://example.com")
 
 
 def test_no_sign_in_hint_paragraph(window):

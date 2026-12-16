@@ -436,10 +436,14 @@ def test_marker_result_text_for_unreadable_site():
         "Could not understand this site. Nothing downloaded.")
 
 
-def test_sign_in_check_tooltip_names_origin_and_limits():
-    tip = L.sign_in_check_tooltip("https://a.example")
-    assert "https://a.example" in tip and "cannot verify" in tip
-    assert "this site" in L.sign_in_check_tooltip("")
+def test_sign_in_check_tooltip_names_origin():
+    assert L.sign_in_check_tooltip("https://a.example") == (
+        "Use saved sign-in for https://a.example")
+    assert L.sign_in_check_tooltip("") == "Use saved sign-in for this site"
+
+
+def test_saved_note_names_the_checkbox():
+    assert "Tick Saved sign-in" in L.sign_in_saved_text("https://a.example")
 
 
 def test_saved_note_makes_no_success_claim():
