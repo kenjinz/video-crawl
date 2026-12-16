@@ -21,12 +21,21 @@ class PageRangeRun:
     """One Page range run. ``request_stop`` finishes the current video, then stops."""
 
     def __init__(self, config: dict, log, session_cls=EngineSession,
-                 resolver_cls=VideoResolver):
+                 resolver_cls=VideoResolver, on_progress=None):
         self.config = config
         self.log = log
         self.session_cls = session_cls
         self.resolver_cls = resolver_cls
+        self.on_progress = on_progress
+        self._current_id = None
         self._stop = False
+
+    def _emit(self, event: dict) -> None:
+        if self.on_progress is not None:
+            self.on_progress(event)
+
+    def _on_percent(self, pct: float) -> None:
+        self._emit({"kind": "percent", "id": self._current_id, "percent": pct})
 
     def request_stop(self) -> None:
         self._stop = True
@@ -75,7 +84,9 @@ class PageRangeRun:
                 self.log("Could not understand this site — downloading nothing.")
                 return results
 
-            resolver = self.resolver_cls(session, self.config, self.log, NameAllocator())
+            extra = {"on_percent": self._on_percent} if self.on_progress else {}
+            resolver = self.resolver_cls(session, self.config, self.log, NameAllocator(),
+                                         **extra)
             current = await self._reach(session, model, page_url_in, first, 1, start)
             if current is None:
                 if self._stop:
@@ -125,6 +136,10 @@ class PageRangeRun:
                 if not fresh:
                     self.log("No video links found on this page.")
                 elif eligible:
+                    self._emit({"kind": "page", "page": n, "pages_total": end,
+                                "videos": [{"id": (c.page, c.position), "title": c.text}
+                                           for c in eligible],
+                                "watched": watched_now})
                     await self._download_page(resolver, eligible, results, signed)
                 if results.get("signin_required"):
                     return results
@@ -191,6 +206,8 @@ class PageRangeRun:
                 remaining = [c.detail_url for c in cards[i:]]
                 self.log(f"Stopped by user at video {i + 1}/{len(cards)}")
                 results["skipped"].extend(remaining)
+                for c in cards[i:]:
+                    self._video(c, "skipped")
                 return
             self.log(f"\n--- Video {i + 1}/{len(cards)} ---")
             if signed:
@@ -198,6 +215,8 @@ class PageRangeRun:
                 self.log(f"URL: {site_profile.log_safe_url(card.detail_url)}")
             else:
                 self.log(f"URL: {card.detail_url}")
+            self._current_id = (card.page, card.position)
+            self._video(card, "active")
             try:
                 outcome = await resolver.fetch(card)
             except SignInWallError:
@@ -218,13 +237,19 @@ class PageRangeRun:
                 results["downloaded"].append(card.detail_url)
                 results["downloads"].append({"filename": outcome.filename,
                                              "card_text": card.text})
+                self._video(card, "done")
                 self.log("  ✓ Download triggered successfully")
             else:
                 results["failed"].append(card.detail_url)
+                self._video(card, "failed")
                 self.log("  ✗ Failed to download")
             if i < len(cards) - 1 and not self._stop and delay:
-                self.log(f"  Waiting {delay}s before next video...")
+                if self.on_progress is None:
+                    self.log(f"  Waiting {delay}s before next video...")
                 await asyncio.sleep(delay)
+
+    def _video(self, card: Card, state: str) -> None:
+        self._emit({"kind": "video", "id": (card.page, card.position), "state": state})
 
     def _summary(self, results: dict) -> None:
         self.log(f"\n{'=' * 50}")
