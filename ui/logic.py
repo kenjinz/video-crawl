@@ -54,6 +54,44 @@ DEFAULT_YTDLP_FORMAT = "bv*+ba/b"
 MODE_TITLE = "title"
 MODE_RANGE = "range"
 
+# --- optional per-site sign-in ----------------------------------------------
+# The sign-in window is the app's own browser on a saved app profile, so
+# the user's everyday Chrome/Edge history stays untouched. The legacy
+# Settings field stays what it always was: a separate, shared profile for
+# every site that can affect ordinary history.
+SIGN_IN_HINT_TEXT = (
+    "Sign in opens the app's own browser window on a saved profile for this "
+    "site — never your everyday Chrome/Edge. Finish by closing that window. "
+    "The window keeps its own history, and the site can still record your "
+    "visit and playback. Settings' 'Chrome user data directory' is a "
+    "separate shared profile and can affect ordinary browser history.")
+
+
+def sign_in_row_text(origin: str) -> str:
+    """The checkbox label for the current URL's origin."""
+    return f"Use saved sign-in: {origin}" if origin else "Use saved sign-in"
+
+
+def sign_in_window_open_text(origin: str) -> str:
+    """Shown while the sign-in window is open."""
+    return (f"Sign-in window open for {origin} — sign in as usual, then "
+            "close that window to finish.")
+
+
+def sign_in_saved_text(origin: str) -> str:
+    """Normal sign-in completion: the window closed, reuse is offered,
+    and no verified claim is ever made."""
+    return (f"Sign-in window closed for {origin}. Tick 'Use saved "
+            "sign-in' to reuse it in downloads — it stays off until you "
+            "tick it. The app cannot verify you are signed in, and some "
+            "sites expire sessions: if the site still asks, sign in again.")
+
+
+def sign_in_retained_text(origin: str) -> str:
+    """Unticking: reuse off, the local profile stays on the machine."""
+    return (f"Reuse is off for {origin}. The saved profile stays on this "
+            "PC — tick 'Use saved sign-in' to use it again.")
+
 
 @dataclass
 class RunState:
@@ -124,12 +162,30 @@ def checkpoint_text(label: str) -> str:
     return f"Saved checkpoint: {label}" if label else NO_CHECKPOINT_TEXT
 
 
+# A URL with an explicit scheme is written "scheme://" (or, for some
+# unsupported schemes, "scheme:/"); the slash after the colon is what
+# separates a real scheme from a bare "host:port" — urlsplit alone would
+# read "example.test" as the scheme of "example.test:8443/path" and
+# starve it of its https://.
+_EXPLICIT_SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):/{1,2}")
+
+
 def normalize_url(raw: str) -> str:
-    """A URL ready to use: stripped, with https:// added when no scheme."""
+    """A URL ready to use: stripped, with https:// added to a bare host
+    or host:port (example.test:8443 and localhost:8443 keep working).
+
+    An explicit scheme is honored as written: http(s) in any casing is
+    accepted, and an explicitly unsupported scheme (ftp://, file:/…)
+    passes through untouched, so downstream validation rejects the real
+    scheme instead of being fed a mangled double scheme like
+    https://ftp://host.
+    """
     url = raw.strip()
-    if url and not url.startswith(("http://", "https://")):
-        url = "https://" + url
-    return url
+    if not url:
+        return url
+    if _EXPLICIT_SCHEME_RE.match(url):
+        return url
+    return "https://" + url
 
 
 def page_range_settings(from_page: int, to_page: int) -> dict:
@@ -158,6 +214,8 @@ def download_result_text(results: dict, run: RunState) -> str:
     """
     done, failed = len(results["downloaded"]), len(results["failed"])
     skipped = len(results["skipped"])
+    watched = results.get("watched_skipped", 0)
+    watched_note = f", {watched} already watched" if watched else ""
     counts = f"{done} downloaded, {failed} failed, {skipped} skipped"
     pages, requested = results.get("pages_processed"), run.pages
     if pages == 0:
@@ -165,21 +223,31 @@ def download_result_text(results: dict, run: RunState) -> str:
     if run.stop == "requested" and skipped:
         # Stop reached the worker and it left videos unfinished: only then
         # is the run stopped. A late stop leaves no skipped videos.
-        return f"Stopped: {done} downloaded, {failed} failed, {skipped} unfinished"
+        return f"Stopped: {done} downloaded, {failed} failed, {skipped} unfinished{watched_note}"
     if pages and requested and pages < requested:
-        tail = counts if failed or skipped else f"{done} downloaded."
+        if failed or skipped:
+            tail = f"{counts}{watched_note}"
+        elif watched:
+            tail = f"{done} downloaded, {watched} already watched"
+        else:
+            tail = f"{done} downloaded."
         return f"Processed {pages} of {requested} pages. {tail}"
     if results.get("videos_found") == 0 or not (done or failed or skipped):
+        # Watched-only pages are not an empty listing: say what was skipped.
+        if watched:
+            return f"No new videos: {watched} already watched."
         return "No videos found."
     if not failed and not skipped:
-        return f"Completed: {done} downloaded"
-    return f"Partial: {counts}"
+        return f"Completed: {done} downloaded{watched_note}"
+    return f"Partial: {counts}{watched_note}"
 
 
 def marker_result_text(summary: dict) -> str:
     """One line for a marker run, using only what the summary reports."""
     done, failed = summary.get("completed", 0), summary.get("failed", 0)
     skipped, total = summary.get("skipped", 0), summary.get("total", 0)
+    watched = summary.get("watched_skipped", 0)
+    watched_note = f", {watched} already watched" if watched else ""
     counts = f"{done} downloaded, {failed} failed, {skipped} skipped"
     # After a stop the backend counts what it never got to as skipped.
     unfinished_counts = f"{done} downloaded, {failed} failed, {skipped} unfinished"
@@ -187,12 +255,15 @@ def marker_result_text(summary: dict) -> str:
     if summary.get("matched"):
         # A stop asked for after the last video does not make the run stopped.
         if reason == "stopped" and (skipped or total != done + failed):
-            return f"Stopped: {unfinished_counts}"
+            return f"Stopped: {unfinished_counts}{watched_note}"
         if total == 0:
+            # Everything before the marker was already watched, not absent.
+            if watched:
+                return f"No new videos since the marker: {watched} already watched."
             return "No new videos since the marker."
-        return f"Finished: {counts}"
+        return f"Finished: {counts}{watched_note}"
     if reason == "stopped":
-        return f"Stopped: {unfinished_counts}"
+        return f"Stopped: {unfinished_counts}{watched_note}"
     if reason == "not_understood":
         return "Could not understand this site. Nothing downloaded."
     if reason == "render_failed":

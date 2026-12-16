@@ -5,12 +5,14 @@ Site analysis reuses ``analyzer.derive``; a specific site profile in the config
 overrides what is derived.
 """
 
+import copy
 import json
 import re
 from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 
+import soupsieve
 from bs4 import BeautifulSoup
 
 from analyzer.crawl import PageResult
@@ -18,6 +20,7 @@ from analyzer.derive import analyze
 from auto_profiler import analysis_is_confident, is_default_profile
 from config import get_site_profile
 from engine.naming import clean_title
+from engine.site_profile import origin_key
 
 
 @dataclass
@@ -28,6 +31,7 @@ class Card:
     text: str             # the card's text as shown on the listing page
     position: int         # 1-based, page order
     page: int
+    watched: bool = False  # the listing marks this video as already watched
 
 
 @dataclass
@@ -40,6 +44,7 @@ class SiteModel:
     text_source: str = "auto"      # "auto" | "img_alt"
     pagination: str = "none"       # "template" | "click" | "none"
     template: str = ""
+    query_video_ids: bool = False
 
 
 @dataclass
@@ -58,6 +63,28 @@ _BADGE_TOKEN_RE = re.compile(
 _HEADING_RE = re.compile(r"^h[1-4]$")
 _MEDIA_HREF_RE = re.compile(r"\.(mp4|webm|m3u8|mkv|mov)(\?|$)", re.IGNORECASE)
 _PAGE_SUFFIX_RE = re.compile(r"page/\d+/?$", re.IGNORECASE)
+_MODEL_VIDEOS_PATH_RE = re.compile(r"/model/[^/]+/videos/?$", re.IGNORECASE)
+_MODEL_VIDEO_LINKS = (
+    "#mostRecentVideosSection .videoBox a[href*='view_video.php?'][href*='viewkey=']"
+)
+
+# Watch status can be supplied by a badge inside its card or by an explicit
+# data attribute on the selected link or card wrapper.
+_WATCHED_BADGE_SELECT = ".watchedVideoText, .watchedVideo"
+_BADGE_CARD_CLASSES = ("pcVideoListItem", "videoBox")
+_WATCHED_ATTRS = ("data-watched", "data-is-watched")
+_WATCHED_TRUE = ("true", "1")
+_WATCHED_FALSE = ("false", "0")
+# A video card never sits directly inside a page-level container: the walk
+# from a link to its card stops at one of these.
+_BROAD_CONTAINERS = ("[document]", "html", "body", "main", "section",
+                     "header", "footer", "nav", "aside", "form")
+# Explicit generic card structure/class; an arbitrary wrapper is not a card.
+_CARD_TAGS = ("li", "article")
+_CARD_CLASSES = frozenset({
+    "card", "tile", "video-item-card", "video-card", "video-item",
+    "videoBox", "pcVideoListItem",
+})
 
 
 def _html(result: PageResult) -> str:
@@ -77,8 +104,30 @@ def _strip_fragment(url: str) -> str:
     return urlunsplit(urlsplit(url)._replace(fragment=""))
 
 
+def is_model_video_listing(url: str) -> bool:
+    """Whether the URL has the path of a creator's video listing."""
+    return bool(_MODEL_VIDEOS_PATH_RE.fullmatch(urlsplit(url).path))
+
+
+def has_model_video_grid(listing: PageResult) -> bool:
+    """Whether a creator listing contains the grid with query-based video IDs."""
+    return (is_model_video_listing(listing.url)
+            and _soup(listing).select_one(_MODEL_VIDEO_LINKS) is not None)
+
+
 def analyze_site(listing: PageResult, config: dict) -> SiteModel:
     """Decide how to read this site's listing pages (spec: SiteReader)."""
+    if has_model_video_grid(listing):
+        # The video ID is in the query. Path-only inference can choose creator
+        # navigation links instead, which yt-dlp recognizes as playlists.
+        return SiteModel(
+            confident=True,
+            card_selector=_MODEL_VIDEO_LINKS,
+            pagination="template",
+            template="{base}?page={n}",
+            query_video_ids=True,
+        )
+
     self_url = _strip_fragment(listing.url)
     # Links back to the listing itself ("#" pagers) are not videos.
     links = [l for l in listing.internal_links
@@ -126,11 +175,53 @@ def _is_video_link(url: str, base_domain: str, patterns: List[str]) -> bool:
     return False
 
 
-def _text_candidates(anchor, url: str, soup_links: Dict[int, str]) -> List[str]:
-    out = [anchor.get_text(" ", strip=True), anchor.get("title", "").strip()]
-    img = anchor.find("img")
-    if img is not None:
-        out.append((img.get("alt") or "").strip())
+def _is_model_detail_link(url: str, origin: str) -> bool:
+    """A same-origin detail link with a nonempty video key."""
+    try:
+        if origin_key(url) != origin:
+            return False
+    except ValueError:
+        return False
+    parsed = urlparse(url)
+    if parsed.path != "/view_video.php":
+        return False
+    return any(key == "viewkey" and value.strip()
+               for key, value in parse_qsl(parsed.query, keep_blank_values=True))
+
+
+def _is_badge(tag, badge_select: str) -> bool:
+    return bool(badge_select) and bool(soupsieve.match(badge_select, tag))
+
+
+def _text_without_badges(tag, badge_select: str) -> str:
+    """The tag's text, with watched badges removed when asked.
+
+    The tree is never modified: a Watched overlay must not beat or alter a
+    title, and a real title containing that word stays whole.
+    """
+    text = tag.get_text(" ", strip=True)
+    if not badge_select:
+        return text
+    if _is_badge(tag, badge_select):
+        return ""
+    if not tag.select(badge_select):
+        return text
+    clone = copy.deepcopy(tag)
+    for badge in clone.select(badge_select):
+        badge.decompose()
+    return clone.get_text(" ", strip=True)
+
+
+def _text_candidates(anchor, url: str, soup_links: Dict[int, str],
+                     badge_select: str = "") -> List[str]:
+    out: List[str] = []
+    if not _is_badge(anchor, badge_select):
+        # A badge-styled anchor contributes none of its own text, title or alt.
+        out.append(_text_without_badges(anchor, badge_select))
+        out.append(anchor.get("title", "").strip())
+        img = anchor.find("img")
+        if img is not None:
+            out.append((img.get("alt") or "").strip())
     # Nearest heading inside a wrapper that holds only this video's links.
     node = anchor
     for _ in range(3):
@@ -142,7 +233,7 @@ def _text_candidates(anchor, url: str, soup_links: Dict[int, str]) -> List[str]:
             break
         heading = node.find(_HEADING_RE)
         if heading is not None:
-            out.append(heading.get_text(" ", strip=True))
+            out.append(_text_without_badges(heading, badge_select))
             break
     return [t for t in out if t]
 
@@ -162,44 +253,175 @@ def _without_badges(text: str) -> str:
     return re.sub(r"\s+", " ", _BADGE_TOKEN_RE.sub(" ", text)).strip(" -|·•")
 
 
+def _explicit_watched(value) -> Optional[bool]:
+    """True/False for an explicit watched attribute value; None when unreadable."""
+    text = str(value).strip().lower() if value is not None else ""
+    if text in _WATCHED_TRUE:
+        return True
+    if text in _WATCHED_FALSE:
+        return False
+    return None
+
+
+def _badge_card(node):
+    """The closest list card that can own a watched badge."""
+    while node is not None:
+        if node.name == "li" and (node.has_attr("data-video-vkey")
+                                   or any(c in _BADGE_CARD_CLASSES
+                                          for c in (node.get("class") or []))):
+            return node
+        node = node.parent
+    return None
+
+
+def _is_card_wrapper(node) -> bool:
+    """True for explicit card structure/classes, never an arbitrary wrapper."""
+    if node.name in _CARD_TAGS:
+        return True
+    return any(c in _CARD_CLASSES for c in (node.get("class") or []))
+
+
+def _nearest_card(anchor):
+    """The nearest explicit card wrapper above a link, within this card's DOM."""
+    node = anchor.parent
+    while node is not None and node.name not in _BROAD_CONTAINERS:
+        if _is_card_wrapper(node):
+            return node
+        node = node.parent
+    return None
+
+
+def _shown(badge) -> bool:
+    """False for hidden badges a browser never displays."""
+    node = badge
+    while node is not None:
+        if node.has_attr("hidden"):
+            return False
+        aria = node.get("aria-hidden")
+        if aria is not None and str(aria).strip().lower() not in ("false", "0"):
+            return False
+        style = re.sub(r"\s+", "", (node.get("style") or "")).lower()
+        if "display:none" in style or "visibility:hidden" in style:
+            return False
+        node = node.parent
+    return True
+
+
+def _watched_status(anchors, url: str, ownership: Dict[int, str],
+                    links_inside: Dict[int, set]) -> bool:
+    """True when the listing itself marks this video as watched.
+
+    Only structural evidence counts, gathered once from the anchors the model
+    selected and the wrappers whose recognized detail links identify exactly
+    this video: a visible badge inside its own card, or explicit
+    watched attributes on the link or its nearest explicit card. Anything
+    hidden, absent, negative, ambiguous or conflicting leaves it eligible.
+    """
+    values = set()
+
+    def single_video(node) -> bool:
+        """The node's recognized detail links identify exactly this video."""
+        urls = links_inside.get(id(node))
+        if urls is None:
+            urls = set()
+            if node.name == "a" and node.has_attr("href"):
+                found = ownership.get(id(node))
+                if found:
+                    urls.add(found)
+            for a in node.find_all("a", href=True):
+                found = ownership.get(id(a))
+                if found:
+                    urls.add(found)
+            links_inside[id(node)] = urls
+        return urls == {url}
+
+    def add_attrs(node) -> None:
+        for attr in _WATCHED_ATTRS:
+            if node.has_attr(attr):
+                # None is an unreadable value: it keeps the set from being
+                # exactly {True}, so ambiguity stays eligible.
+                values.add(_explicit_watched(node.get(attr)))
+
+    for anchor in anchors:
+        if ownership.get(id(anchor)) != url:
+            continue
+        card = _badge_card(anchor)
+        if card is not None and single_video(card):
+            for badge in card.select(_WATCHED_BADGE_SELECT):
+                if _badge_card(badge) is card and _shown(badge):
+                    values.add(True)
+                    break
+        add_attrs(anchor)
+        card = _nearest_card(anchor)
+        if card is not None and single_video(card):
+            add_attrs(card)
+    return values == {True}
+
+
 def read_cards(listing: PageResult, model: SiteModel, page: int) -> List[Card]:
     """The page's videos in page order, one per detail URL."""
     soup = _soup(listing)
     base_domain = urlparse(listing.url).netloc.lower()
     self_url = _strip_fragment(listing.url)
+    model_listing = model.query_video_ids
+    model_origin = ""
+    if model_listing:
+        try:
+            model_origin = origin_key(listing.url)
+        except ValueError:
+            model_listing = False
 
     absolute: Dict[int, str] = {}
+    model_ownership: Dict[int, str] = {}
     for a in soup.find_all("a", href=True):
         url = _strip_fragment(urljoin(listing.url, a["href"]))
-        if url != self_url and _is_video_link(url, base_domain, model.link_patterns):
+        if url == self_url:
+            continue
+        if _is_video_link(url, base_domain, model.link_patterns):
             absolute[id(a)] = url
+        if model_listing and _is_model_detail_link(url, model_origin):
+            model_ownership[id(a)] = url
+    # Keep the historical title map unchanged; model listings use the narrow
+    # ownership map for selected cards and watched evidence.
+    ownership = model_ownership if model_listing else absolute
 
     if model.card_selector:
         # A known card layout that matches nothing (an error page, a widget-only
         # page) has no cards; falling back to every link would read widgets.
-        chosen = [a for a in soup.select(model.card_selector) if id(a) in absolute]
+        chosen = [a for a in soup.select(model.card_selector) if id(a) in ownership]
     else:
-        chosen = [a for a in soup.find_all("a", href=True) if id(a) in absolute]
+        chosen = [a for a in soup.find_all("a", href=True) if id(a) in ownership]
 
     order: List[str] = []
+    selected: Dict[str, list] = {}
     for a in chosen:
-        if absolute[id(a)] not in order:
-            order.append(absolute[id(a)])
+        url = ownership[id(a)]
+        if url not in selected:
+            selected[url] = []
+            order.append(url)
+        selected[url].append(a)
 
     by_url: Dict[str, list] = {u: [] for u in order}
     for a in soup.find_all("a", href=True):
-        url = absolute.get(id(a))
+        url = ownership.get(id(a))
         if url in by_url:
             by_url[url].append(a)
+
+    # Recognized links per wrapper, computed once however many cards share it.
+    links_inside: Dict[int, set] = {}
 
     cards = []
     for position, url in enumerate(order, start=1):
         anchors = by_url[url]
-        candidates = [t for a in anchors for t in _text_candidates(a, url, absolute)]
+        candidates = [t for a in anchors for t in _text_candidates(
+            a, url, absolute, _WATCHED_BADGE_SELECT if _badge_card(a) else "")]
         alts = [(a.find("img").get("alt") or "").strip()
-                for a in anchors if a.find("img") is not None]
+                for a in anchors
+                if a.find("img") is not None
+                and not (_badge_card(a) and _is_badge(a, _WATCHED_BADGE_SELECT))]
         cards.append(Card(detail_url=url, text=_best_text(candidates, alts, model.text_source),
-                          position=position, page=page))
+                          position=position, page=page,
+                          watched=_watched_status(selected[url], url, ownership, links_inside)))
     return cards
 
 

@@ -8,6 +8,7 @@ import copy
 from pathlib import Path
 from urllib.parse import urljoin
 
+import pytest
 from bs4 import BeautifulSoup
 
 from analyzer.crawl import PageResult
@@ -162,6 +163,226 @@ def test_card_selector_that_matches_nothing_gives_no_cards():
     html = '<html><body><aside><a href="/watch/popular">Popular One</a></aside></body></html>'
     cards = read_cards(_html_page(html, GRID_URL), _watch_model(".tile a.thumb"), 1)
     assert cards == []
+
+
+@pytest.mark.parametrize("wrapper", [
+    'class="pcVideoListItem"', 'class="videoBox"', 'data-video-vkey="fog"',
+])
+@pytest.mark.parametrize("badge", ["watchedVideoText", "watchedVideo"])
+def test_provider_watched_badge_stays_with_its_card(wrapper, badge):
+    url = "https://video.example.test/videos"
+    html = f"""
+        <ul>
+          <li {wrapper}>
+            <a href="/watch/fog"><img alt=""><span class="{badge}">Watched</span></a>
+            <h3><a href="/watch/fog">Fog</a></h3>
+          </li>
+          <li class="videoBox"><a href="/watch/sea">Watched the Sea</a></li>
+        </ul>
+    """
+    cards = read_cards(_html_page(html, url), _watch_model(), 1)
+    assert [(card.detail_url, card.text, card.position, card.watched) for card in cards] == [
+        (urljoin(url, "/watch/fog"), "Fog", 1, True),
+        (urljoin(url, "/watch/sea"), "Watched the Sea", 2, False),
+    ]
+
+
+@pytest.mark.parametrize("second_video", [False, True], ids=["single-video", "ambiguous"])
+def test_model_listing_badge_counts_video_links_but_ignores_creator_link(second_video):
+    url = "https://video.example.test/model/test-creator/videos"
+    first = "/view_video.php?viewkey=abc"
+    second = "/view_video.php?viewkey=def"
+    extra_link = f'<a href="{second}">Sea</a>' if second_video else ""
+    html = f"""
+        <ul id="mostRecentVideosSection">
+          <li class="videoBox">
+            <a href="{first}">Fog</a>
+            <a href="/model/test-creator">Test Creator</a>
+            {extra_link}
+            <span class="watchedVideoText">Watched</span>
+          </li>
+        </ul>
+    """
+    listing = _html_page(html, url)
+    model = analyze_site(listing, cfg())
+    assert model.confident
+    cards = read_cards(listing, model, 1)
+    expected = [(urljoin(url, first), not second_video)]
+    if second_video:
+        expected.append((urljoin(url, second), False))
+    assert [(card.detail_url, card.watched) for card in cards] == expected
+
+
+def test_model_video_path_with_another_layout_uses_normal_discovery():
+    url = "https://library.example.test/model/test-creator/videos"
+    html = """
+        <ul>
+          <li class="tile"><a href="/watch/fog">Fog</a></li>
+          <li class="tile"><a href="/watch/sea">Sea</a></li>
+        </ul>
+    """
+    listing = _html_page(html, url)
+    model = analyze_site(listing, cfg())
+    assert [card.text for card in read_cards(listing, model, 1)] == ["Fog", "Sea"]
+
+
+def test_model_listing_creator_heading_does_not_replace_short_video_title():
+    url = "https://video.example.test/model/test-creator/videos"
+    html = """
+        <ul id="mostRecentVideosSection">
+          <li class="videoBox">
+            <h3><a href="/model/test-creator">Test Creator Profile</a></h3>
+            <h3><a href="/view_video.php?viewkey=abc">Fog</a></h3>
+            <span class="watchedVideoText">Watched</span>
+          </li>
+        </ul>
+    """
+    listing = _html_page(html, url)
+    card, = read_cards(listing, analyze_site(listing, cfg()), 1)
+    assert card.text == "Fog"
+
+
+@pytest.mark.parametrize("other_origin,expected", [
+    ("http://video.example.test", [("Fog", True)]),
+    ("https://video.example.test:443", [("Fog", False), ("Sea", False)]),
+], ids=["different-scheme", "explicit-default-port"])
+def test_model_listing_badge_uses_normalized_video_origins(other_origin, expected):
+    url = "https://video.example.test/model/test-creator/videos"
+    html = f"""
+        <ul id="mostRecentVideosSection">
+          <li class="videoBox">
+            <a href="/view_video.php?viewkey=abc">Fog</a>
+            <a href="{other_origin}/view_video.php?viewkey=def">Sea</a>
+            <span class="watchedVideoText">Watched</span>
+          </li>
+        </ul>
+    """
+    listing = _html_page(html, url)
+    cards = read_cards(listing, analyze_site(listing, cfg()), 1)
+    assert [(card.text, card.watched) for card in cards] == expected
+
+
+@pytest.mark.parametrize("wrapper,expected", [("videoBox", True), ("listingGroup", False)])
+def test_watched_badge_requires_an_unambiguous_selected_video_card(wrapper, expected):
+    html = f"""
+        <ul class="listing">
+          <li class="{wrapper}"><a href="/watch/fog">Fog</a>
+            <span class="watchedVideoText">Watched</span></li>
+          <li class="videoBox"><a href="/watch/sea">Sea</a></li>
+          <li class="videoBox"><a href="/watch/cat">Cat</a>
+            <a href="/watch/owl">Owl</a><span class="watchedVideo">Watched</span></li>
+          <li class="videoBox"><a href="/watch/bay">Bay</a>
+            <span hidden class="watchedVideoText">Watched</span>
+            <template><span class="watchedVideo">Watched</span></template></li>
+        </ul>
+        <aside><li class="videoBox" data-watched="true"><a href="/watch/sea">Sea</a>
+          <span class="watchedVideo">Watched</span></li></aside>
+    """
+    listing = _html_page(html, "https://library.example.test/videos")
+    cards = read_cards(listing, _watch_model(".listing a"), 1)
+    assert [card.watched for card in cards] == [expected, False, False, False, False]
+
+
+def test_generic_watched_status_requires_explicit_local_metadata():
+    html = """
+        <section data-watched="true">
+          <article><a href="/watch/fog" data-watched=" TrUe ">Fog</a></article>
+          <article data-is-watched=" 1 ">
+            <a href="/watch/sea"><img alt=""></a><h3><a href="/watch/sea">Sea</a></h3>
+          </article>
+          <article data-is-watched="false"><a href="/watch/cat">Cat</a></article>
+          <li data-watched="0"><a href="/watch/owl">Owl</a></li>
+          <article data-watched="true">
+            <a href="/watch/bay" data-is-watched="false">Bay</a>
+          </article>
+          <article data-is-watched="true">
+            <a href="/watch/lake">Lake</a><a href="/watch/river">River</a>
+          </article>
+          <article class="watched-video">
+            <a href="/watch/watched-the-sky">Watched the Sky</a><button>Watched</button>
+          </article>
+        </section>
+    """
+    cards = read_cards(_html_page(html, GRID_URL), _watch_model(), 1)
+    assert [(card.text, card.watched) for card in cards] == [
+        ("Fog", True), ("Sea", True), ("Cat", False), ("Owl", False),
+        ("Bay", False), ("Lake", False), ("River", False), ("Watched the Sky", False),
+    ]
+
+
+@pytest.mark.parametrize("listing_value,card_attribute,expected", [
+    ("true", "", False),
+    ("false", 'data-is-watched="true"', True),
+], ids=["cannot-set", "cannot-veto"])
+def test_generic_listing_div_does_not_supply_card_metadata(
+    listing_value, card_attribute, expected,
+):
+    html = f"""
+        <div class="listing" data-watched="{listing_value}">
+          <article {card_attribute}><a href="/watch/fog">Fog</a></article>
+        </div>
+    """
+    card, = read_cards(_html_page(html, GRID_URL), _watch_model(), 1)
+    assert card.watched is expected
+
+
+@pytest.mark.parametrize("container_attribute", [
+    'class="video-card-list"',
+    'id="card-feed"',
+], ids=["video-card-list-class", "card-feed-id"])
+def test_single_video_feed_does_not_supply_watched_metadata(container_attribute):
+    html = f"""
+        <div {container_attribute} data-watched="true">
+          <a href="/watch/fog">Fog</a>
+        </div>
+    """
+    card, = read_cards(_html_page(html, GRID_URL), _watch_model(), 1)
+    assert card.watched is False
+
+
+def test_nested_provider_card_cannot_mark_its_parent_watched():
+    html = """
+        <li class="videoBox">
+          <a class="listing-link" href="/watch/fog">Fog</a>
+          <ul>
+            <li class="pcVideoListItem">
+              <a href="/watch/fog">Fog</a>
+              <span class="watchedVideoText">Watched</span>
+            </li>
+          </ul>
+        </li>
+    """
+    listing = _html_page(html, "https://video.example.test/videos")
+    card, = read_cards(listing, _watch_model(".listing-link"), 1)
+    assert card.watched is False
+
+
+@pytest.mark.parametrize("hidden_attribute", ["hidden", 'style="display: none"'])
+def test_provider_badge_under_a_hidden_card_ancestor_is_ignored(hidden_attribute):
+    html = f"""
+        <ul {hidden_attribute}>
+          <li class="videoBox">
+            <a href="/watch/fog">Fog</a>
+            <span class="watchedVideoText">Watched</span>
+          </li>
+        </ul>
+    """
+    listing = _html_page(html, "https://video.example.test/videos")
+    card, = read_cards(listing, _watch_model(), 1)
+    assert card.watched is False
+
+
+def test_provider_badge_anchor_title_does_not_replace_short_card_title():
+    html = """
+        <li class="videoBox">
+          <a class="watchedVideo" href="/watch/fog" title="Already watched">Watched</a>
+          <h3><a href="/watch/fog">Fog</a></h3>
+        </li>
+    """
+    listing = _html_page(html, "https://video.example.test/videos")
+    card, = read_cards(listing, _watch_model(), 1)
+    assert card.watched is True
+    assert card.text == "Fog"
 
 
 DETAIL_URL = "http://127.0.0.1:8000/watch/blue-hour"

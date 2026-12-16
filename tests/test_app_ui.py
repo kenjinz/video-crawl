@@ -788,8 +788,9 @@ def test_ac30_download_page_has_one_text_push_button(window):
     # they are the mode switch, not action buttons, so they are excluded.
     buttons = [w for w in page.findChildren(QPushButton)
                if w.text() and not _descendant_of(w, page.mode_switch)]
-    assert len(buttons) == 1
-    assert buttons[0] is page.action_button
+    # The Download action and the optional Sign in button are the page's only
+    # text push buttons.
+    assert {b.objectName() for b in buttons} == {"actionButton", "signInButton"}
 
 
 # ---------------------------------------------------------------------------
@@ -987,3 +988,71 @@ def test_title_run_passes_exact_flag(window):
 def test_exact_title_not_persisted(window):
     window.download_page.exact_title_check.setChecked(False)
     assert not any("exact" in key for key in window.config)
+
+
+# ---------------------------------------------------------------------------
+# Dedicated site sign-in (plan item 2)
+# ---------------------------------------------------------------------------
+#
+# The Download page gains a "Sign in" button and a "Use saved sign-in" checkbox
+# beside the URL.  Manual sign-in is enabled by a valid URL alone, independent
+# of range/title validation, and never starts a download run.
+
+def test_signin_controls_exist_on_download_page(window):
+    page = window.download_page
+    assert page.sign_in_button is not None
+    assert page.sign_in_button.text() == "Sign in"
+    assert page.use_sign_in_check is not None
+    assert page.use_sign_in_check.text() == "Use saved sign-in"
+
+
+def test_signin_starts_with_valid_url_even_without_title(window):
+    page = window.download_page
+    page.set_url_text(URL)
+    window._refresh_sign_in()              # the window pushes the URL's origin
+    page.title_edit.setText("")            # no title, no range: still signable
+    page.sign_in_button.click()
+    window.worker.start_signin.assert_called_once()
+    window.worker.start_marker.assert_not_called()
+    window.worker.start_page_range.assert_not_called()
+
+
+def test_signin_requires_a_valid_url(window):
+    page = window.download_page
+    page.set_url_text("")
+    window._refresh_sign_in()
+    page.sign_in_button.click()
+    window.worker.start_signin.assert_not_called()
+
+
+def test_start_run_never_launches_the_visible_signin(window):
+    page = window.download_page
+    # Title mode
+    page.set_url_text(URL)
+    page.title_edit.setText("Episode")
+    assert window.start_run() is True
+    window.worker.start_marker.assert_called_once()
+    window.worker.start_signin.assert_not_called()
+
+    # Range mode
+    window.bridge.finished.emit(1)
+    page.set_mode(L.MODE_RANGE)
+    page.set_url_text(URL)
+    assert window.start_run() is True
+    window.worker.start_page_range.assert_called_once()
+    window.worker.start_signin.assert_not_called()
+
+
+def test_signin_marks_run_snapshot_with_runtime_origin(window):
+    # Ticking "Use saved sign-in" derives the private runtime origin on the
+    # run's snapshot only, never on the live config.
+    page = window.download_page
+    page.set_url_text(URL)
+    window._refresh_sign_in()
+    page.use_sign_in_check.setChecked(True)
+    page.title_edit.setText("Episode")
+
+    assert window.start_run() is True
+    snapshot = window.worker.start_marker.call_args[0][3]
+    assert snapshot["runtime_sign_in_origin"] == "https://example.com"
+    assert "runtime_sign_in_origin" not in window.config

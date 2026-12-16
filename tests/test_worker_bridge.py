@@ -313,3 +313,105 @@ def test_page_range_constructor_error_finishes(qtbot, monkeypatch):
         worker.start_page_range(1, URL, {})
     assert any("ERROR: ctor boom" in m for _, m in recorder.log_items)
     assert worker.request_stop() is False
+
+
+# ---------------------------------------------------------------------------
+# Dedicated sign-in worker action (plan item 3)
+# ---------------------------------------------------------------------------
+#
+# ``start_signin(run_id, url, config)`` runs ``engine.signin.run_sign_in`` on a
+# thread, reserves the busy state synchronously, is cancelled via the shared
+# ``request_stop``, and always settles with exactly one ``finished``.
+
+def _patch_signin_dir(monkeypatch, tmp_path):
+    from engine import site_profile
+    monkeypatch.setattr(site_profile, "profile_dir", lambda url: tmp_path / "profile")
+
+
+def test_start_signin_reserves_busy_and_finishes_once(qtbot, monkeypatch, tmp_path):
+    _patch_signin_dir(monkeypatch, tmp_path)
+    bridge = wb.WorkerBridge()
+    worker = wb.DownloadWorker(bridge)
+
+    ready = threading.Event()
+    release = threading.Event()
+
+    async def fake_run_sign_in(url, directory, *, log=None, cancel=None):
+        ready.set()
+        while not (release.is_set() or (cancel and cancel.is_set())):
+            await asyncio.sleep(0.01)
+        return True
+
+    monkeypatch.setattr(wb, "run_sign_in", fake_run_sign_in)
+
+    assert worker.start_signin(1, URL, {}) is True
+    assert worker.running is True          # reserved synchronously
+    assert ready.wait(5)
+    release.set()
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        pass
+    assert worker.running is False
+
+
+def test_start_signin_refused_while_busy(qtbot, monkeypatch, tmp_path):
+    _patch_signin_dir(monkeypatch, tmp_path)
+    bridge = wb.WorkerBridge()
+    worker = wb.DownloadWorker(bridge)
+
+    release = threading.Event()
+
+    async def fake_run_sign_in(url, directory, *, log=None, cancel=None):
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        return True
+
+    monkeypatch.setattr(wb, "run_sign_in", fake_run_sign_in)
+
+    assert worker.start_signin(1, URL, {}) is True
+    assert worker.start_signin(2, URL, {}) is False   # a double click is refused
+    release.set()
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        pass
+    assert worker.running is False
+
+
+def test_signin_request_stop_cancels_and_finishes_once(qtbot, monkeypatch, tmp_path):
+    _patch_signin_dir(monkeypatch, tmp_path)
+    bridge = wb.WorkerBridge()
+    worker = wb.DownloadWorker(bridge)
+
+    ready = threading.Event()
+
+    async def fake_run_sign_in(url, directory, *, log=None, cancel=None):
+        ready.set()
+        while not (cancel and cancel.is_set()):
+            await asyncio.sleep(0.01)
+        return False
+
+    monkeypatch.setattr(wb, "run_sign_in", fake_run_sign_in)
+
+    worker.start_signin(1, URL, {})
+    assert ready.wait(5)
+    assert worker.request_stop() is True   # forwarded to the sign-in cancel
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        pass
+    assert worker.running is False
+
+
+def test_signin_reports_result_and_finishes_once(qtbot, monkeypatch, tmp_path):
+    _patch_signin_dir(monkeypatch, tmp_path)
+    bridge = wb.WorkerBridge()
+    worker = wb.DownloadWorker(bridge)
+
+    results = []
+    bridge.signin_result.connect(lambda rid, ok: results.append((rid, ok)))
+
+    async def fake_run_sign_in(url, directory, *, log=None, cancel=None):
+        return False          # e.g. the user cancelled or the launch failed
+
+    monkeypatch.setattr(wb, "run_sign_in", fake_run_sign_in)
+
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        worker.start_signin(1, URL, {})
+    assert results == [(1, False)]
+    assert worker.running is False

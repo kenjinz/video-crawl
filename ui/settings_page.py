@@ -128,7 +128,10 @@ class SettingsPage(QWidget):
         browser = SettingCardGroup("Browser", self)
         browser.addSettingCard(_EditSettingCard(
             FluentIcon.GLOBE, "Chrome user data directory",
-            "Leave it empty to use a temporary profile.",
+            "Leave it empty to use a temporary profile. This shared profile "
+            "applies to every site and is separate from the per-site Sign in "
+            "profile; pointing it at your everyday browser can affect "
+            "ordinary browser history.",
             self.chrome_dir_edit, self.chrome_dir_button, self))
 
         # Download

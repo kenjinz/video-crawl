@@ -61,6 +61,7 @@ from qfluentwidgets import (
 )
 
 import ui.logic as logic
+from engine import site_profile
 from marker_range import loose_key, marker_run_is_complete
 from ui import dialogs
 from ui.activity_page import ActivityPage
@@ -68,6 +69,14 @@ from ui.download_page import DownloadPage
 from ui.settings_page import SettingsPage
 from ui.setup_window import SetupWindow
 from ui.worker_bridge import DownloadWorker
+
+
+def _origin_of(url: str) -> str:
+    """The URL's canonical origin, or "" when it is not a valid site URL."""
+    try:
+        return site_profile.origin_key(url)
+    except ValueError:
+        return ""
 
 
 class MainWindow(FluentWindow):
@@ -86,8 +95,14 @@ class MainWindow(FluentWindow):
         self.bridge = self.worker.bridge
         self.current_run: logic.RunState | None = None
         self.last_problem = ""
+        # One serial for both runs and sign-in windows: a finished(run_id)
+        # can never be mistaken for the other kind, and the sign-in
+        # callbacks stay bound to the id and origin that started the window.
         self._run_serial = 0
         self._problem_bar = None
+        self._signin_run_id: int | None = None
+        self._signin_origin = ""
+        self._signin_closing = False
 
         super().__init__()
 
@@ -117,11 +132,14 @@ class MainWindow(FluentWindow):
 
     def _connect_signals(self) -> None:
         page = self.download_page
-        page.url_committed.connect(lambda _url: self.load_marker_checkpoint())
+        page.url_committed.connect(self._on_url_committed)
+        page.url_edited.connect(lambda _text: self._refresh_sign_in())
         page.history_remove_requested.connect(self.remove_history_url)
         page.download_dir_chosen.connect(self._on_download_dir_chosen)
         page.action_clicked.connect(
             lambda: self.stop_run() if self.current_run else self.start_run())
+        page.sign_in_clicked.connect(self._on_sign_in_clicked)
+        page.use_sign_in_toggled.connect(self._on_use_sign_in_toggled)
         self.settings_page.settings_saved.connect(self._on_settings_saved)
 
         self.bridge.log.connect(self.log)
@@ -129,6 +147,7 @@ class MainWindow(FluentWindow):
         self.bridge.download_result.connect(self._on_download_result)
         self.bridge.marker_result.connect(self._on_marker_result)
         self.bridge.finished.connect(self._on_finished)
+        self.bridge.signin_result.connect(self._on_signin_result)
 
     def _apply_initial_state(self) -> None:
         page = self.download_page
@@ -139,6 +158,7 @@ class MainWindow(FluentWindow):
             pagination.get("start_page", 1), pagination.get("end_page", 1))
         self.log(logic.RESPONSIBLE_USE_NOTICE)
         self.settings_page.reload()
+        self._refresh_sign_in()
 
     def _connect_system_theme(self) -> None:
         """Follow the system light/dark setting live.
@@ -196,6 +216,8 @@ class MainWindow(FluentWindow):
         """Start one run; False (and nothing else) when it can't start."""
         if self.current_run is not None:
             return False
+        if self._signin_run_id is not None:
+            return False  # a sign-in window is open; it must close first
 
         page = self.download_page
         url = logic.normalize_url(page.url_text())
@@ -203,6 +225,7 @@ class MainWindow(FluentWindow):
             page.show_url_warning(logic.URL_MISSING_TEXT)
             return False
         page.set_url_text(url)
+        self._refresh_sign_in()
 
         title = ""
         if page.mode() == logic.MODE_TITLE:
@@ -251,6 +274,13 @@ class MainWindow(FluentWindow):
         # run began with (a range run builds each yt-dlp call from
         # config["download_dir"]).
         run_config = copy.deepcopy(self.config)
+        # Private per-run opt-in, derived only on the snapshot so the live
+        # config (and any later save of it) never carries it: the origin's
+        # dedicated profile overrides the legacy shared dir for this run
+        # alone. Public runs keep every existing default.
+        run_origin = _origin_of(url)
+        if run_origin and page.use_sign_in_checked():
+            run_config[site_profile.RUNTIME_ORIGIN_KEY] = run_origin
         if self.current_run.kind == logic.MODE_TITLE:
             self.worker.start_marker(
                 run_id, url, title, run_config, exact=page.exact_title())
@@ -355,7 +385,17 @@ class MainWindow(FluentWindow):
                 self, "Video downloads failed", message)
 
     def _on_finished(self, run_id: int) -> None:
-        """Settle the page when a run's thread is done, either mode."""
+        """Settle the page when a worker thread is done, either kind."""
+        if self._signin_run_id is not None and run_id == self._signin_run_id:
+            # The sign-in window's thread settled; its result line already
+            # arrived. Both actions are available again.
+            self._signin_run_id = None
+            self._signin_origin = ""
+            self.download_page.set_sign_in_busy(False)
+            if self._signin_closing:
+                self._signin_closing = False
+                self.close()  # the deferred app exit, now that cleanup is done
+            return
         run = self.current_run
         if run is None or run.run_id != run_id:
             return
@@ -364,6 +404,75 @@ class MainWindow(FluentWindow):
         self.download_page.set_status(logic.STAGE_READY)
         self.download_page.set_running(False)
         self.current_run = None
+        self._refresh_sign_in()
+
+    # --- optional site sign-in --------------------------------------------------
+
+    def _on_url_committed(self, url: str) -> None:
+        """A committed URL loads its checkpoint and re-reads its origin."""
+        self.load_marker_checkpoint()
+        self._refresh_sign_in()
+
+    def _refresh_sign_in(self) -> None:
+        """Push the current URL's sign-in state to the page."""
+        url = logic.normalize_url(self.download_page.url_text())
+        origin = _origin_of(url)
+        enabled = bool(origin) and site_profile.is_enabled(self.config, url)
+        self.download_page.refresh_sign_in(bool(origin), origin, enabled)
+
+    def _on_sign_in_clicked(self) -> None:
+        """Open the app's own sign-in window for the URL's origin."""
+        if self.current_run is not None or self._signin_run_id is not None:
+            return
+        url = logic.normalize_url(self.download_page.url_text())
+        origin = _origin_of(url)
+        if not origin:
+            return  # the button is disabled for this; nothing to open
+        self._run_serial += 1
+        run_id = self._run_serial
+        if not self.worker.start_signin(run_id, url, copy.deepcopy(self.config)):
+            return
+        self._signin_run_id = run_id
+        self._signin_origin = origin
+        self.download_page.set_sign_in_busy(True)
+        self.download_page.set_sign_in_note(
+            logic.sign_in_window_open_text(origin))
+
+    def _on_use_sign_in_toggled(self, checked: bool) -> None:
+        """Persist reuse for the current origin; unticking keeps the profile."""
+        url = logic.normalize_url(self.download_page.url_text())
+        origin = _origin_of(url)
+        if not origin:
+            return
+        if site_profile.set_origin_enabled(self.config, url, checked):
+            self._save_sign_in_origins()
+        if not checked:
+            self.download_page.set_sign_in_note(
+                logic.sign_in_retained_text(origin))
+
+    def _on_signin_result(self, run_id: int, ok: bool) -> None:
+        """One sign-in window completed; a stale id is ignored."""
+        if run_id != self._signin_run_id:
+            return
+        origin = self._signin_origin
+        if ok:
+            # Reuse is OFFERED, never switched on by the app: the checkbox
+            # stays in the user's hands, including right after a login.
+            # No job, checkpoint, activity record or URL-history entry
+            # comes from a sign-in.
+            self._refresh_sign_in()
+            self.download_page.set_sign_in_note(logic.sign_in_saved_text(origin))
+        else:
+            self.download_page.set_sign_in_note(
+                "The sign-in window did not finish. See the Activity log "
+                "for the reason, then try again.")
+
+    def _save_sign_in_origins(self) -> None:
+        """Persist the enabled-origins list; a failure surfaces as a problem."""
+        try:
+            cfg.save_config(self.config)
+        except (OSError, TypeError, ValueError):
+            self.show_problem("ERROR: the sign-in setting could not be saved")
 
     # --- checkpoints -----------------------------------------------------------
 
@@ -406,6 +515,7 @@ class MainWindow(FluentWindow):
         if url == self.download_page.url_text().strip():
             self.download_page.set_url_text("")
             self.download_page.display_checkpoint("")
+        self._refresh_sign_in()
 
     # --- settings, first run and close -------------------------------------------
 
@@ -430,7 +540,17 @@ class MainWindow(FluentWindow):
             self.log(f"Download record could not be saved: {exc}")
 
     def closeEvent(self, event) -> None:
-        """Stop a live run on close, then close."""
+        """Stop a live run on close; wait for a sign-in window to settle."""
+        if self._signin_run_id is not None:
+            # The sign-in window is owned by its worker loop: request its
+            # cancellation and defer this window's exit until the thread has
+            # fully closed the browser and released the profile
+            # (finished). Nothing blocks Qt.
+            if not self._signin_closing:
+                self._signin_closing = True
+                self.worker.request_stop()
+            event.ignore()
+            return
         if self.current_run is not None:
             self.worker.request_stop()
         event.accept()
