@@ -45,14 +45,8 @@ def pytest_configure(config):
 
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path, monkeypatch):
-    """Point config at a temp file and disable AdGuard auto-detection.
-
-    No test may touch the real config.json or the user's Chrome profile.
-    """
+    """Point config at a temp file: no test may touch the real config.json."""
     monkeypatch.setattr(config, "CONFIG_FILE", str(tmp_path / "config.json"))
-    monkeypatch.setattr(
-        config, "auto_detect_adguard_extension_path", lambda: ""
-    )
 
 
 class _DialogCalls(list):
@@ -145,7 +139,6 @@ def sample_config(tmp_path):
             "https://other.example.com/video-category/b/",
         ],
         "marker_checkpoints": {},
-        "adguard_extension_path": "C:\\ext\\adguard",
         "chrome_user_data_dir": "C:\\chrome-profile",
         "yt_dlp_format": "bv*[height<=720]+ba/b",
         "timeout_page_load": 12345,
@@ -203,3 +196,31 @@ def make_window(qtbot, fake_worker, sample_config, monkeypatch):
 def window(make_window):
     """A shown MainWindow built on the sample config with a fake worker."""
     return make_window()
+
+
+# --- local fixture web server (engine integration tests) -------------------
+
+import functools
+import http.server
+import threading
+from pathlib import Path as _Path
+
+_SITES_DIR = _Path(__file__).parent / "fixtures" / "sites"
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):  # keep test output clean
+        pass
+
+
+@pytest.fixture(scope="session")
+def site_server():
+    """Serve tests/fixtures/sites on 127.0.0.1; yields the base URL."""
+    handler = functools.partial(_QuietHandler, directory=str(_SITES_DIR))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()

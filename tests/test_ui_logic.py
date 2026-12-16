@@ -29,7 +29,6 @@ def make_run(kind=L.MODE_RANGE, pages=None, stop="", downloading=False):
 def test_problem_prefixes_are_the_legacy_anchors():
     assert L.PROBLEM_PREFIXES == (
         "ERROR: ",
-        "ERROR launching browser: ",
         "Marker checkpoint could not be saved: ",
         "[dl] FAILED after ",
     )
@@ -76,7 +75,6 @@ def test_log_line_broken_str_gets_placeholder():
 
 @pytest.mark.parametrize("line,expected", [
     ("ERROR: boom", True),
-    ("ERROR launching browser: x", True),
     ("Marker checkpoint could not be saved: x", True),
     ("[dl] FAILED after 6 attempts: x", True),
     ("[scan] page 3 failed to render twice", True),
@@ -166,6 +164,10 @@ def test_checkpoint_text():
     ("  example.com/a/  ", "https://example.com/a/"),
     ("https://example.com/a/", "https://example.com/a/"),
     ("http://example.com/a/", "http://example.com/a/"),
+    ("HTTPS://example.com/a/", "HTTPS://example.com/a/"),
+    ("HTTP://Example.COM/a/", "HTTP://Example.COM/a/"),
+    ("ftp://example.com/x", "ftp://example.com/x"),
+    ("file:///etc/passwd", "file:///etc/passwd"),
     ("", ""),
     ("   ", ""),
 ])
@@ -270,6 +272,35 @@ def test_marker_result_text_branches(s, expected):
     assert L.marker_result_text(s) == expected
 
 
+@pytest.mark.parametrize("requested", [1, 3])
+def test_watched_only_range_reports_the_count(requested):
+    text = L.download_result_text(
+        result(videos_found=2, watched_skipped=2), make_run(pages=requested),
+    )
+    assert "2 already watched" in text
+    assert "No videos found." not in text
+
+
+def test_watched_only_marker_result_reports_the_count():
+    text = L.marker_result_text(summary(watched_skipped=2))
+    assert "2 already watched" in text
+    assert "No new videos since the marker." not in text
+
+
+def test_stopped_results_keep_watched_and_unfinished_counts_separate():
+    range_text = L.download_result_text(
+        result(downloaded=["a"], skipped=["b"], videos_found=5, watched_skipped=3),
+        make_run(pages=1, stop="requested"),
+    )
+    marker_text = L.marker_result_text(
+        summary(reason="stopped", completed=1, skipped=1, total=2, watched_skipped=3),
+    )
+    for text in (range_text, marker_text):
+        assert text.startswith("Stopped:")
+        assert "1 unfinished" in text
+        assert "3 already watched" in text
+
+
 @pytest.mark.parametrize("s,base", [
     (summary(matched=False, reason="cap_reached", pages_scanned=3),
      "Title not found in 3 pages (search limit)."),
@@ -347,7 +378,7 @@ def test_merge_settings_copies_and_never_mutates_live():
                        "page_number_selector": ".keep"},
     }
     merged = L.merge_settings(
-        live, chrome_user_data_dir="", adguard_extension_path="",
+        live, chrome_user_data_dir="",
         yt_dlp_format="", timeout_page_load=5, timeout_between_videos=6,
         page_number_selector="",
     )
@@ -367,7 +398,7 @@ def test_merge_settings_copies_and_never_mutates_live():
 def test_merge_settings_nonblank_selector_replaces_and_is_stripped():
     live = {"pagination": {"page_number_selector": ".keep"}}
     merged = L.merge_settings(
-        live, chrome_user_data_dir="", adguard_extension_path="",
+        live, chrome_user_data_dir="",
         yt_dlp_format="bv*", timeout_page_load=1, timeout_between_videos=2,
         page_number_selector="  .new  ",
     )
@@ -391,3 +422,36 @@ def test_ui_logic_imports_no_qt_modules():
         capture_output=True, text=True,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_stage_text_no_longer_mentions_a_browser():
+    assert L.STAGE_OPENING_BROWSER == "Reading the page..."
+
+
+def test_marker_result_text_for_unreadable_site():
+    summary = {"matched": False, "reason": "not_understood", "pages_scanned": 1,
+               "completed": 0, "failed": 0, "skipped": 0, "total": 0,
+               "exact_match": True}
+    assert L.marker_result_text(summary) == (
+        "Could not understand this site. Nothing downloaded.")
+
+
+def test_sign_in_check_tooltip_names_origin():
+    assert L.sign_in_check_tooltip("https://a.example") == (
+        "Use saved sign-in for https://a.example")
+    assert L.sign_in_check_tooltip("") == "Use saved sign-in for this site"
+
+
+def test_saved_note_names_the_checkbox():
+    assert "Tick Saved sign-in" in L.sign_in_saved_text("https://a.example")
+
+
+def test_saved_note_makes_no_success_claim():
+    text = L.sign_in_saved_text("https://a.example")
+    assert "window closed" in text
+    assert "signed in" not in text
+
+
+def test_sign_in_window_open_text():
+    assert L.sign_in_window_open_text("https://a.example") == (
+        "Sign-in window open for https://a.example — close it when done.")

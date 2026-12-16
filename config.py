@@ -13,15 +13,23 @@ CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.j
 # first load so existing config.json files don't cause errors.
 _IDM_REMOVED_KEYS = {"idm_path", "idm_extension_path", "idm_selectors", "timeout_idm_panel"}
 
+# Keys removed when the visible Playwright browser (and AdGuard) was replaced
+# by the headless engine. Dropped silently on load, like the IDM keys.
+_BROWSER_REMOVED_KEYS = {"adguard_extension_path", "show_browser"}
+
 # Maximum number of recently-used URLs kept in url_history.
 URL_HISTORY_MAX = 10
 
 DEFAULT_CONFIG = {
     'marker_checkpoints': {},
+    'download_records': {},
     "download_dir": "C:\\Downloads\\Videos",
     "url_history": [],
     "chrome_user_data_dir": "",
-    "adguard_extension_path": "",
+    # Origins whose saved sign-in (dedicated app profile) a run may reuse.
+    # Opt-in metadata only — no cookies, credentials or profile paths.
+    # Engine helpers in engine/site_profile.py read and write this list.
+    "signin_origins": [],
     "yt_dlp_format": "bv*+ba/b",
     "yt_dlp_merge_format": "mp4",
     "timeout_page_load": 60000,
@@ -69,6 +77,9 @@ DEFAULT_CONFIG = {
             "direct_link_selector": "a.dl-btn, a[href$='.mp4']",
             # URL-template pagination: {base} = category URL, {n} = page number
             "pagination_url_template": "{base}page/{n}/",
+            # The card's full label lives in its cover image's alt text; the
+            # title link shows a shorter text. Saved checkpoints use the alt.
+            "card_text_source": "img_alt",
         },
     },
 }
@@ -84,7 +95,7 @@ def load_config() -> dict:
         config = json.load(f)
 
     # Silently drop keys that were removed when IDM support was replaced
-    removed = _IDM_REMOVED_KEYS & config.keys()
+    removed = (_IDM_REMOVED_KEYS | _BROWSER_REMOVED_KEYS) & config.keys()
     if removed:
         for key in removed:
             del config[key]
@@ -158,6 +169,45 @@ def set_marker_checkpoint(config: dict, url: str, label: str) -> str:
     return key
 
 
+# Newest downloads kept per listing URL for pasted-file-name lookups (G7a).
+DOWNLOAD_RECORDS_MAX = 5000
+
+
+def record_downloads(config: dict, url: str, pairs: list) -> None:
+    """Remember ``(file_key, card_text)`` pairs for a listing URL.
+
+    ``file_key`` is the downloaded file name reduced by ``loose_key``; the
+    newest ``DOWNLOAD_RECORDS_MAX`` per URL are kept. Bad input is ignored.
+    """
+    key = normalize_marker_checkpoint_url(url)
+    if not key:
+        return
+    current = config.get('download_records')
+    records = dict(current) if isinstance(current, dict) else {}
+    entry = records.get(key)
+    entry = dict(entry) if isinstance(entry, dict) else {}
+    for file_key, card_text in pairs:
+        if not file_key or not card_text:
+            continue
+        entry.pop(file_key, None)          # re-insert as newest
+        entry[file_key] = card_text
+    while len(entry) > DOWNLOAD_RECORDS_MAX:
+        entry.pop(next(iter(entry)))
+    records[key] = entry
+    config['download_records'] = records
+
+
+def recorded_card_text(config: dict, url: str, file_key: str) -> str:
+    """The card text recorded for a downloaded file of this listing, or ''."""
+    key = normalize_marker_checkpoint_url(url)
+    records = config.get('download_records')
+    if not key or not file_key or not isinstance(records, dict):
+        return ''
+    entry = records.get(key)
+    value = entry.get(file_key, '') if isinstance(entry, dict) else ''
+    return value if isinstance(value, str) else ''
+
+
 def get_site_profile(config: dict, url: str) -> dict:
     """Get the most specific site profile for a given URL.
 
@@ -186,29 +236,6 @@ def get_site_profile(config: dict, url: str) -> dict:
                 return profiles[profile_key]
 
     return profiles.get("default", DEFAULT_CONFIG["site_profiles"]["default"])
-
-
-def auto_detect_adguard_extension_path() -> str:
-    """Try to auto-detect AdGuard AdBlocker Chrome extension path."""
-    user_profile = os.environ.get("USERPROFILE", "")
-    if not user_profile:
-        return ""
-
-    # AdGuard AdBlocker extension ID
-    chrome_ext_base = os.path.join(
-        user_profile,
-        "AppData", "Local", "Google", "Chrome",
-        "User Data", "Default", "Extensions",
-        "bgnkhhnnamicmpeenaelnjfhikgbkllg"
-    )
-
-    if os.path.isdir(chrome_ext_base):
-        versions = glob.glob(os.path.join(chrome_ext_base, "*"))
-        if versions:
-            versions.sort(key=os.path.getmtime, reverse=True)
-            return versions[0]
-
-    return ""
 
 
 def add_url_to_history(config: dict, url: str, max_items: int = URL_HISTORY_MAX) -> list:

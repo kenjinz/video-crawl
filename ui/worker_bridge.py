@@ -1,4 +1,5 @@
-"""Qt signal bridge and worker threads for the two download flows.
+"""Qt signal bridge and worker threads for the download flows and the
+optional site sign-in window.
 
 The bridge is a QObject constructed on the GUI thread; worker threads emit
 its signals and Qt's queued connections deliver them back to the GUI thread.
@@ -11,16 +12,23 @@ import threading
 from PySide6.QtCore import QObject, Signal
 
 import ui.logic as logic
-from browser import BrowserManager
-from orchestrator import DownloadOrchestrator
+from engine import site_profile
+from engine.page_range import PageRangeRun
+from engine.signin import run_sign_in
 from marker_range import MarkerRangeDownloader
 
-# Same hint as today's Tk app: the likeliest cause of a launch failure is a
-# missing/corrupt Chromium, and restarting re-runs setup automatically.
+# The likeliest cause of a browser launch failure is a missing/corrupt
+# Chromium, and restarting re-runs setup automatically.
 RESTART_HINT = (
     "The browser component may be missing or corrupt. Restart the "
     "app to re-run setup (it re-downloads Chromium automatically)."
 )
+
+
+def _missing_browser(exc: BaseException) -> bool:
+    """True when an error says the headless Chromium could not be started."""
+    text = str(exc).lower()
+    return "executable doesn't exist" in text or "browsertype.launch" in text
 
 
 class WorkerBridge(QObject):
@@ -31,6 +39,8 @@ class WorkerBridge(QObject):
     download_result = Signal(int, object)     # run_id, orchestrator results dict
     marker_result = Signal(int, str, object)  # run_id, url, marker summary dict
     finished = Signal(int)                    # run_id; always emitted, even on error
+    progress = Signal(int, object)            # run_id, progress event dict
+    signin_result = Signal(int, bool)         # run_id, completed normally
 
 
 class DownloadWorker:
@@ -39,6 +49,10 @@ class DownloadWorker:
     One worker runs one flow at a time (the window enforces that); every
     start creates a fresh asyncio loop on the thread, exactly like today's
     Tk app, and always emits ``finished`` so the UI can always settle.
+
+    The one extra action is the explicit sign-in window: one at a time,
+    reserved synchronously at start, cancelled from the GUI thread without
+    blocking it, and always settled with exactly one ``finished``.
     """
 
     def __init__(self, bridge: WorkerBridge | None = None):
@@ -46,9 +60,10 @@ class DownloadWorker:
         # unless a caller (or a test) supplies its own.
         self.bridge = bridge if bridge is not None else WorkerBridge()
         self._lock = threading.Lock()
-        self._orchestrator = None
+        self._page_range = None
         self._marker_dl = None
         self._running = False
+        self._signin_cancel = None
 
     @property
     def running(self) -> bool:
@@ -73,17 +88,39 @@ class DownloadWorker:
             target=self._run_marker, args=(run_id, url, title, config, exact),
             daemon=True).start()
 
-    def request_stop(self) -> bool:
-        """Forward a stop request; True when a backend object existed."""
+    def start_signin(self, run_id: int, url: str, config: dict) -> bool:
+        """Open one visible sign-in window; False while anything is running.
+
+        The busy slot is reserved synchronously before the thread launches,
+        so a double click can never start two windows.
+        """
         with self._lock:
-            orchestrator = self._orchestrator
+            if self._running:
+                return False
+            self._running = True
+            self._signin_cancel = threading.Event()
+        threading.Thread(
+            target=self._run_signin, args=(run_id, url, config),
+            daemon=True).start()
+        return True
+
+    def request_stop(self) -> bool:
+        """Forward a stop or cancel request; True when a target existed."""
+        with self._lock:
+            page_range = self._page_range
             marker_dl = self._marker_dl
+            signin_cancel = self._signin_cancel
         sent = False
-        if orchestrator is not None:
-            orchestrator.request_stop()
+        if page_range is not None:
+            page_range.request_stop()
             sent = True
         if marker_dl is not None:
             marker_dl.request_stop()
+            sent = True
+        if signin_cancel is not None:
+            # The sign-in window's loop polls this; closing every page of
+            # it then happens on its own asyncio loop.
+            signin_cancel.set()
             sent = True
         return sent
 
@@ -95,64 +132,33 @@ class DownloadWorker:
                 self._async_page_range(run_id, url, config))
         except Exception as e:  # noqa: BLE001 - the run must still finish
             self._log(f"ERROR: {e}")
+            if _missing_browser(e):
+                self._log(RESTART_HINT)
         finally:
             loop.close()
             self._running = False
             self.bridge.finished.emit(run_id)
 
+    def _progress_cb(self, run_id: int):
+        return lambda event: self.bridge.progress.emit(run_id, event)
+
     async def _async_page_range(self, run_id: int, url: str,
                                 config: dict) -> None:
-        """The orchestrator flow: launch a browser, then run the pages."""
-        self._log("Launching browser...")
-        browser_manager = BrowserManager(config, self._log)
-        flow_error = None
-
-        try:
-            await browser_manager.launch()
-        except Exception as e:  # noqa: BLE001 - reported as a problem line
-            # launch() starts Playwright before it tries to launch Chromium,
-            # so a partial start needs closing; the launch error is the one
-            # to report even when the cleanup after it fails too.
-            try:
-                await browser_manager.close()
-            except Exception:  # noqa: BLE001 - the launch error matters more
-                pass
-            self._log(f"ERROR launching browser: {e}")
-            self._log(RESTART_HINT)
-            return
-
+        """The Page range flow on the headless engine; no window is opened."""
+        self._log(logic.STAGE_OPENING_BROWSER)
         try:
             with self._lock:
-                self._orchestrator = DownloadOrchestrator(
-                    config, browser_manager, self._log)
-                orchestrator = self._orchestrator
+                self._page_range = PageRangeRun(
+                    config, self._log, on_progress=self._progress_cb(run_id))
+                page_range = self._page_range
             self.bridge.stage.emit(run_id, logic.STAGE_WORKING_ON_PAGE)
-            results = await orchestrator.run(url)
+            results = await page_range.run(url)
             self.bridge.download_result.emit(run_id, results)
-        except Exception as exc:  # noqa: BLE001 - re-raised after the close
-            flow_error = exc
         finally:
-            # Retire the Stop target under the lock on every exit, then
-            # close the browser even when the flow raised — an exception in
-            # the orchestrator constructor or run() must not leave a
-            # browser context open on the stopped loop. A Stop pressed
-            # during the close finds nothing to forward to.
+            # Retire the Stop target on every exit; a Stop pressed after this
+            # finds nothing to forward to.
             with self._lock:
-                self._orchestrator = None
-            try:
-                await browser_manager.close()
-            except Exception as close_exc:  # noqa: BLE001
-                if flow_error is not None:
-                    # The flow error is the one to report; note the close
-                    # error separately so it is not lost.
-                    self._log(f"ERROR: browser could not be closed: {close_exc}")
-                else:
-                    # The run itself succeeded; the close failure is the
-                    # run's problem line. finished still fires.
-                    flow_error = close_exc
-
-        if flow_error is not None:
-            raise flow_error
+                self._page_range = None
 
     def _run_marker(self, run_id: int, url: str, title: str,
                     config: dict, exact: bool = True) -> None:
@@ -163,6 +169,8 @@ class DownloadWorker:
                 self._async_marker(run_id, url, title, config, exact))
         except Exception as e:  # noqa: BLE001 - the run must still finish
             self._log(f"ERROR: {e}")
+            if _missing_browser(e):
+                self._log(RESTART_HINT)
         finally:
             loop.close()
             self._running = False
@@ -170,10 +178,11 @@ class DownloadWorker:
 
     async def _async_marker(self, run_id: int, url: str, title: str,
                             config: dict, exact: bool = True) -> None:
-        """The marker flow: crawl4ai self-manages its browser, no manager."""
+        """The Download up to title flow on the headless engine."""
         self.bridge.stage.emit(run_id, logic.STAGE_SEARCHING_TITLE)
         with self._lock:
-            self._marker_dl = MarkerRangeDownloader(config, self._log)
+            self._marker_dl = MarkerRangeDownloader(
+                config, self._log, on_progress=self._progress_cb(run_id))
             marker_dl = self._marker_dl
         try:
             summary = await marker_dl.run(url, title, exact=exact)
@@ -181,3 +190,31 @@ class DownloadWorker:
         finally:
             with self._lock:
                 self._marker_dl = None
+
+    def _run_signin(self, run_id: int, url: str, config: dict) -> None:
+        """The visible sign-in window on its own loop; settles exactly once.
+
+        ``engine.signin.run_sign_in`` owns the profile lock, the launch and
+        the full teardown; this thread only drives it and always emits
+        ``finished`` so the UI can always settle.
+        """
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        with self._lock:
+            cancel = self._signin_cancel
+        try:
+            directory = site_profile.profile_dir(url)
+            ok = loop.run_until_complete(
+                run_sign_in(url, directory, log=self._log, cancel=cancel))
+            self.bridge.signin_result.emit(run_id, bool(ok))
+        except Exception as e:  # noqa: BLE001 - the window must still finish
+            self._log(f"ERROR: {e}")
+            if _missing_browser(e):
+                self._log(RESTART_HINT)
+            self.bridge.signin_result.emit(run_id, False)
+        finally:
+            with self._lock:
+                self._signin_cancel = None
+            loop.close()
+            self._running = False
+            self.bridge.finished.emit(run_id)

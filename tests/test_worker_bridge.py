@@ -66,36 +66,35 @@ def bridge_recorder(qapp):
     return bridge, recorder
 
 
-class FakeBrowser:
-    def __init__(self, config, log):
+class FakePageRange:
+    def __init__(self, config, log, on_progress=None):
         self._log = log
+        self._on_progress = on_progress
 
-    async def launch(self):
-        await asyncio.sleep(0.05)
-
-    async def close(self):
+    def request_stop(self):
         pass
-
-
-class FakeOrchestrator:
-    def __init__(self, config, browser, log):
-        self._log = log
 
     async def run(self, url):
         await asyncio.sleep(0.05)
+        if self._on_progress:
+            self._on_progress({"kind": "page", "page": 1})
         self._log("working on the page")
-        return {"downloaded": ["a"], "failed": [], "skipped": [],
-                "videos_found": 1, "pages_processed": 1}
+        return {"page_url": url, "downloaded": ["a"], "failed": [], "skipped": [],
+                "videos_found": 1, "pages_processed": 1,
+                "downloads": [{"filename": "A.mp4", "card_text": "A"}]}
 
 
 class FakeMarker:
     exact_calls = []
 
-    def __init__(self, config, log):
+    def __init__(self, config, log, on_progress=None):
         self._log = log
+        self._on_progress = on_progress
 
     async def run(self, url, title, exact=True):
         FakeMarker.exact_calls.append(exact)
+        if self._on_progress:
+            self._on_progress({"kind": "page", "page": 1})
         await asyncio.sleep(0.05)
         return {"matched": True, "reason": "matched", "completed": 1,
                 "failed": 0, "skipped": 0, "total": 1, "failures": [],
@@ -108,8 +107,7 @@ class FakeMarker:
 
 def test_ac23_page_range_delivers_on_gui_thread(qtbot, bridge_recorder, monkeypatch):
     bridge, recorder = bridge_recorder
-    monkeypatch.setattr(wb, "BrowserManager", FakeBrowser)
-    monkeypatch.setattr(wb, "DownloadOrchestrator", FakeOrchestrator)
+    monkeypatch.setattr(wb, "PageRangeRun", FakePageRange)
     worker = wb.DownloadWorker(bridge)
 
     with qtbot.waitSignal(bridge.finished, timeout=5000):
@@ -121,7 +119,7 @@ def test_ac23_page_range_delivers_on_gui_thread(qtbot, bridge_recorder, monkeypa
     recorder.assert_gui_thread(recorder.finished)
 
     messages = [m for _, m in recorder.log_items]
-    assert any(m == "Launching browser..." for m in messages)
+    assert any(m == L.STAGE_OPENING_BROWSER for m in messages)
     assert any(m == "working on the page" for m in messages)
     assert (1, L.STAGE_WORKING_ON_PAGE) in [
         (rid, text) for _, rid, text in recorder.stage_items]
@@ -146,6 +144,38 @@ def test_ac23_marker_delivers_on_gui_thread(qtbot, bridge_recorder, monkeypatch)
     assert recorder.marker_results[0][3]["matched"] is True
 
 
+def _progress_events(bridge):
+    events = []
+    bridge.progress.connect(lambda rid, ev: events.append((rid, ev)))
+    return events
+
+
+def test_page_range_progress_reaches_bridge_with_run_id(
+        qtbot, bridge_recorder, monkeypatch):
+    bridge, _ = bridge_recorder
+    events = _progress_events(bridge)
+    monkeypatch.setattr(wb, "PageRangeRun", FakePageRange)
+    worker = wb.DownloadWorker(bridge)
+
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        worker.start_page_range(7, URL, {})
+
+    assert events == [(7, {"kind": "page", "page": 1})]
+
+
+def test_marker_progress_reaches_bridge_with_run_id(
+        qtbot, bridge_recorder, monkeypatch):
+    bridge, _ = bridge_recorder
+    events = _progress_events(bridge)
+    monkeypatch.setattr(wb, "MarkerRangeDownloader", FakeMarker)
+    worker = wb.DownloadWorker(bridge)
+
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        worker.start_marker(9, URL, "Episode", {})
+
+    assert events == [(9, {"kind": "page", "page": 1})]
+
+
 @pytest.mark.parametrize("exact", [True, False])
 def test_marker_run_passes_exact_flag(qtbot, bridge_recorder, monkeypatch, exact):
     bridge, _recorder = bridge_recorder
@@ -164,7 +194,7 @@ def test_ac23_exception_logs_error_and_still_finishes(
     bridge, recorder = bridge_recorder
 
     class BoomMarker:
-        def __init__(self, config, log):
+        def __init__(self, config, log, on_progress=None):
             self._log = log
 
         async def run(self, url, title, exact=True):
@@ -179,36 +209,6 @@ def test_ac23_exception_logs_error_and_still_finishes(
 
     assert any("ERROR: boom" in m for _, m in recorder.log_items)
     assert recorder.marker_results == []
-    assert recorder.finished[0][1] == 1
-
-
-def test_ac23_browser_launch_failure_logs_and_emits_no_result(
-        qtbot, bridge_recorder, monkeypatch):
-    bridge, recorder = bridge_recorder
-
-    class FailBrowser:
-        def __init__(self, config, log):
-            self._log = log
-
-        async def launch(self):
-            await asyncio.sleep(0.05)
-            raise RuntimeError("no chromium")
-
-        async def close(self):
-            pass
-
-    monkeypatch.setattr(wb, "BrowserManager", FailBrowser)
-    monkeypatch.setattr(wb, "DownloadOrchestrator", FakeOrchestrator)
-    worker = wb.DownloadWorker(bridge)
-
-    with qtbot.waitSignal(bridge.finished, timeout=5000):
-        worker.start_page_range(1, URL, {})
-
-    messages = [m for _, m in recorder.log_items]
-    assert any(m.startswith("ERROR launching browser: no chromium")
-               for m in messages)
-    assert any("browser component may be missing" in m for m in messages)
-    assert recorder.download_results == []
     assert recorder.finished[0][1] == 1
 
 
@@ -232,7 +232,7 @@ def test_ac24_request_stop_true_while_backend_exists(qtbot, monkeypatch):
     instances = []
 
     class HeldMarker:
-        def __init__(self, config, log):
+        def __init__(self, config, log, on_progress=None):
             self.stopped = 0
             instances.append(self)
 
@@ -260,61 +260,16 @@ def test_ac24_request_stop_true_while_backend_exists(qtbot, monkeypatch):
         release.set()
 
 
-def test_ac24_request_stop_false_during_browser_launch(qtbot, monkeypatch):
+def test_ac24_request_stop_reaches_page_range_backend(qtbot, monkeypatch):
     bridge = wb.WorkerBridge()
     recorder = Recorder()
     bridge.finished.connect(recorder.on_finished)
     worker = wb.DownloadWorker(bridge)
+    ready, release, instances = threading.Event(), threading.Event(), []
 
-    launch_started = threading.Event()
-    release = threading.Event()
-
-    class HeldBrowser:
-        def __init__(self, config, log):
-            pass
-
-        async def launch(self):
-            launch_started.set()
-            for _ in range(500):
-                if release.is_set():
-                    break
-                await asyncio.sleep(0.01)
-
-        async def close(self):
-            pass
-
-    monkeypatch.setattr(wb, "BrowserManager", HeldBrowser)
-    monkeypatch.setattr(wb, "DownloadOrchestrator", FakeOrchestrator)
-
-    worker.start_page_range(1, URL, {})
-    assert launch_started.wait(5)
-    # During launch there is no backend yet, so Stop is not forwarded.
-    assert worker.request_stop() is False
-    with qtbot.waitSignal(bridge.finished, timeout=5000):
-        release.set()
-
-
-def test_browser_close_failure_clears_backend_after_finished(qtbot, monkeypatch):
-    # M2 regression: a browser cleanup error must not leave a retired backend
-    # that Stop can still reach after the run has finished.
-    bridge = wb.WorkerBridge()
-    recorder = Recorder()
-    bridge.finished.connect(recorder.on_finished)
-    worker = wb.DownloadWorker(bridge)
-    instances = []
-
-    class CloseFailBrowser:
-        def __init__(self, config, log):
-            pass
-
-        async def launch(self):
-            await asyncio.sleep(0.01)
-
-        async def close(self):
-            raise RuntimeError("close boom")
-
-    class Orchestrator:
-        def __init__(self, config, browser, log):
+    class HeldRange(FakePageRange):
+        def __init__(self, config, log, on_progress=None):
+            super().__init__(config, log)
             self.stopped = 0
             instances.append(self)
 
@@ -322,90 +277,179 @@ def test_browser_close_failure_clears_backend_after_finished(qtbot, monkeypatch)
             self.stopped += 1
 
         async def run(self, url):
-            await asyncio.sleep(0.01)
-            return {"downloaded": [], "failed": [], "skipped": [],
-                    "videos_found": 0, "pages_processed": 0}
+            ready.set()
+            for _ in range(500):
+                if release.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            return {"page_url": url, "downloaded": [], "failed": [], "skipped": [],
+                    "videos_found": 0, "pages_processed": 0, "downloads": []}
 
-    monkeypatch.setattr(wb, "BrowserManager", CloseFailBrowser)
-    monkeypatch.setattr(wb, "DownloadOrchestrator", Orchestrator)
-
+    monkeypatch.setattr(wb, "PageRangeRun", HeldRange)
+    worker.start_page_range(1, URL, {})
+    assert ready.wait(5)
+    assert worker.request_stop() is True
+    assert instances[0].stopped == 1
     with qtbot.waitSignal(bridge.finished, timeout=5000):
-        worker.start_page_range(1, URL, {})
-
-    # The retired backend must be gone even though close() failed.
+        release.set()
+    # The retired backend is gone once the run has finished.
     assert worker.request_stop() is False
 
 
-def test_browser_closed_when_flow_raises(qtbot, monkeypatch):
-    # M2 regression: when the orchestrator flow raises (run() or its
-    # constructor), the browser must still be closed and the error logged,
-    # while finished still fires and no stale backend is left behind.
+def test_page_range_error_is_logged_and_run_finishes(qtbot, monkeypatch):
     bridge = wb.WorkerBridge()
     recorder = Recorder()
     bridge.finished.connect(recorder.on_finished)
     bridge.log.connect(recorder.on_log)
+    bridge.download_result.connect(recorder.on_download_result)
     worker = wb.DownloadWorker(bridge)
-    closed = []
 
-    class RecordingBrowser:
-        def __init__(self, config, log):
-            pass
-
-        async def launch(self):
-            await asyncio.sleep(0.01)
-
-        async def close(self):
-            closed.append(True)
-
-    class FailOrchestrator:
-        def __init__(self, config, browser, log):
-            pass
-
+    class FailRange(FakePageRange):
         async def run(self, url):
-            await asyncio.sleep(0.01)
             raise RuntimeError("run boom")
 
-    monkeypatch.setattr(wb, "BrowserManager", RecordingBrowser)
-    monkeypatch.setattr(wb, "DownloadOrchestrator", FailOrchestrator)
-
+    monkeypatch.setattr(wb, "PageRangeRun", FailRange)
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         worker.start_page_range(1, URL, {})
-
-    assert closed == [True]  # close() was attempted despite run() raising
-    assert any("ERROR: run boom" in m for _, m in recorder.log_items)
+    messages = [m for _, m in recorder.log_items]
+    assert any("ERROR: run boom" in m for m in messages)
+    assert not any("browser component may be missing" in m for m in messages)
+    assert recorder.download_results == []
     assert worker.request_stop() is False
 
 
-def test_browser_closed_when_constructor_raises(qtbot, monkeypatch):
-    # M2 regression (constructor path): a raising DownloadOrchestrator(...)
-    # must still close the browser and settle the run.
+def test_missing_browser_error_adds_restart_hint(qtbot, monkeypatch):
     bridge = wb.WorkerBridge()
     recorder = Recorder()
     bridge.finished.connect(recorder.on_finished)
     bridge.log.connect(recorder.on_log)
     worker = wb.DownloadWorker(bridge)
-    closed = []
 
-    class RecordingBrowser:
-        def __init__(self, config, log):
-            pass
+    class NoChromium(FakePageRange):
+        async def run(self, url):
+            raise RuntimeError("BrowserType.launch: Executable doesn't exist at C:/x")
 
-        async def launch(self):
-            await asyncio.sleep(0.01)
-
-        async def close(self):
-            closed.append(True)
-
-    class BoomOrchestrator:
-        def __init__(self, config, browser, log):
-            raise RuntimeError("ctor boom")
-
-    monkeypatch.setattr(wb, "BrowserManager", RecordingBrowser)
-    monkeypatch.setattr(wb, "DownloadOrchestrator", BoomOrchestrator)
-
+    monkeypatch.setattr(wb, "PageRangeRun", NoChromium)
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         worker.start_page_range(1, URL, {})
+    assert any("browser component may be missing" in m for _, m in recorder.log_items)
 
-    assert closed == [True]
+
+def test_page_range_constructor_error_finishes(qtbot, monkeypatch):
+    bridge = wb.WorkerBridge()
+    recorder = Recorder()
+    bridge.finished.connect(recorder.on_finished)
+    bridge.log.connect(recorder.on_log)
+    worker = wb.DownloadWorker(bridge)
+
+    class BoomRange:
+        def __init__(self, config, log, on_progress=None):
+            raise RuntimeError("ctor boom")
+
+    monkeypatch.setattr(wb, "PageRangeRun", BoomRange)
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        worker.start_page_range(1, URL, {})
     assert any("ERROR: ctor boom" in m for _, m in recorder.log_items)
     assert worker.request_stop() is False
+
+
+# ---------------------------------------------------------------------------
+# Dedicated sign-in worker action (plan item 3)
+# ---------------------------------------------------------------------------
+#
+# ``start_signin(run_id, url, config)`` runs ``engine.signin.run_sign_in`` on a
+# thread, reserves the busy state synchronously, is cancelled via the shared
+# ``request_stop``, and always settles with exactly one ``finished``.
+
+def _patch_signin_dir(monkeypatch, tmp_path):
+    from engine import site_profile
+    monkeypatch.setattr(site_profile, "profile_dir", lambda url: tmp_path / "profile")
+
+
+def test_start_signin_reserves_busy_and_finishes_once(qtbot, monkeypatch, tmp_path):
+    _patch_signin_dir(monkeypatch, tmp_path)
+    bridge = wb.WorkerBridge()
+    worker = wb.DownloadWorker(bridge)
+
+    ready = threading.Event()
+    release = threading.Event()
+
+    async def fake_run_sign_in(url, directory, *, log=None, cancel=None):
+        ready.set()
+        while not (release.is_set() or (cancel and cancel.is_set())):
+            await asyncio.sleep(0.01)
+        return True
+
+    monkeypatch.setattr(wb, "run_sign_in", fake_run_sign_in)
+
+    assert worker.start_signin(1, URL, {}) is True
+    assert worker.running is True          # reserved synchronously
+    assert ready.wait(5)
+    release.set()
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        pass
+    assert worker.running is False
+
+
+def test_start_signin_refused_while_busy(qtbot, monkeypatch, tmp_path):
+    _patch_signin_dir(monkeypatch, tmp_path)
+    bridge = wb.WorkerBridge()
+    worker = wb.DownloadWorker(bridge)
+
+    release = threading.Event()
+
+    async def fake_run_sign_in(url, directory, *, log=None, cancel=None):
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        return True
+
+    monkeypatch.setattr(wb, "run_sign_in", fake_run_sign_in)
+
+    assert worker.start_signin(1, URL, {}) is True
+    assert worker.start_signin(2, URL, {}) is False   # a double click is refused
+    release.set()
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        pass
+    assert worker.running is False
+
+
+def test_signin_request_stop_cancels_and_finishes_once(qtbot, monkeypatch, tmp_path):
+    _patch_signin_dir(monkeypatch, tmp_path)
+    bridge = wb.WorkerBridge()
+    worker = wb.DownloadWorker(bridge)
+
+    ready = threading.Event()
+
+    async def fake_run_sign_in(url, directory, *, log=None, cancel=None):
+        ready.set()
+        while not (cancel and cancel.is_set()):
+            await asyncio.sleep(0.01)
+        return False
+
+    monkeypatch.setattr(wb, "run_sign_in", fake_run_sign_in)
+
+    worker.start_signin(1, URL, {})
+    assert ready.wait(5)
+    assert worker.request_stop() is True   # forwarded to the sign-in cancel
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        pass
+    assert worker.running is False
+
+
+def test_signin_reports_result_and_finishes_once(qtbot, monkeypatch, tmp_path):
+    _patch_signin_dir(monkeypatch, tmp_path)
+    bridge = wb.WorkerBridge()
+    worker = wb.DownloadWorker(bridge)
+
+    results = []
+    bridge.signin_result.connect(lambda rid, ok: results.append((rid, ok)))
+
+    async def fake_run_sign_in(url, directory, *, log=None, cancel=None):
+        return False          # e.g. the user cancelled or the launch failed
+
+    monkeypatch.setattr(wb, "run_sign_in", fake_run_sign_in)
+
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        worker.start_signin(1, URL, {})
+    assert results == [(1, False)]
+    assert worker.running is False

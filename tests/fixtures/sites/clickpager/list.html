@@ -1,0 +1,11 @@
+<!DOCTYPE html><html><head><title>Clips</title></head><body>
+<div id="cards" class="cards"><div class="card"><a href="/clip/amber-field/"><img src="/i/amber-field.jpg" alt="Amber Field"></a></div><div class="card"><a href="/clip/still-water/"><img src="/i/still-water.jpg" alt="Still Water"></a></div></div>
+<div class="pagination"><a href="#" data-p="1">1</a><a href="#" data-p="2">2</a></div>
+<template id="page2"><div class="card"><a href="/clip/iron-bridge/"><img src="/i/iron-bridge.jpg" alt="Iron Bridge"></a></div><div class="card"><a href="/clip/low-tide/"><img src="/i/low-tide.jpg" alt="Low Tide"></a></div></template>
+<script>
+document.querySelectorAll('.pagination a').forEach(a => a.addEventListener('click', e => {
+  e.preventDefault();
+  if (a.dataset.p === '2') document.getElementById('cards').innerHTML = document.getElementById('page2').innerHTML;
+}));
+</script>
+</body></html>

@@ -1,0 +1,11 @@
+<!DOCTYPE html><html><head><title>Night Bus</title><meta property="og:title" content="Night Bus"></head><body>
+<h1>Night Bus</h1>
+<div class="player"><video id="v" muted></video><button id="play" class="play-button" aria-label="Play">Play</button></div>
+<script>
+document.getElementById('play').addEventListener('click', () => {
+  const v = document.getElementById('v');
+  v.src = '/playonly/night-bus_720p.mp4';
+  v.play().catch(() => {});
+});
+</script>
+</body></html>

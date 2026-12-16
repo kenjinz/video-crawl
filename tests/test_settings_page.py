@@ -20,7 +20,6 @@ def _sample(tmp_path):
     cfg.update({
         "download_dir": str(tmp_path / "downloads"),
         "chrome_user_data_dir": "C:\\chrome",
-        "adguard_extension_path": "C:\\adguard",
         "yt_dlp_format": "bv*[height<=720]+ba/b",
         "timeout_page_load": 12345,
         "timeout_between_videos": 678,
@@ -69,7 +68,6 @@ def test_ac25_fields_show_config_values(settings):
     page = settings
     live = page._live
     assert page.chrome_dir_edit.text() == live["chrome_user_data_dir"]
-    assert page.adguard_edit.text() == live["adguard_extension_path"]
     assert page.ytdlp_format_edit.text() == live["yt_dlp_format"]
     assert page.timeout_page_edit.text() == str(live["timeout_page_load"])
     assert page.timeout_between_edit.text() == str(live["timeout_between_videos"])
@@ -202,3 +200,8 @@ def test_ac28_save_error_shows_error_bar_and_keeps_old_config(
 def test_ac28_no_save_cancel_autodetect_buttons(window):
     for button in window.findChildren(QAbstractButton):
         assert button.text() not in ("Save", "Cancel", "Auto-Detect")
+
+
+def test_no_adguard_field(settings):
+    assert not hasattr(settings, "adguard_edit")
+    assert not hasattr(settings, "adguard_button")

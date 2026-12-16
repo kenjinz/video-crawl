@@ -57,6 +57,12 @@ async def render_page(url: str, *, wait_ms: int = 2000, verbose: bool = False) -
     async with AsyncWebCrawler(config=browser_config) as crawler:
         result = await crawler.arun(url=url, config=run_config)
 
+    return to_page_result(result, url)
+
+
+def to_page_result(result, url: str = "") -> PageResult:
+    """Normalize a crawl4ai ``CrawlResult`` into a :class:`PageResult`."""
+    url = url or getattr(result, "url", "")
     if not result.success:
         return PageResult(
             url=url, success=False, status_code=getattr(result, "status_code", None),

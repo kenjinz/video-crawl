@@ -14,7 +14,7 @@ import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QFocusEvent
 from PySide6.QtWidgets import QApplication, QPushButton
-from qfluentwidgets import FluentWindow, SegmentedItem
+from qfluentwidgets import CaptionLabel, FluentWindow, SegmentedItem
 
 import config
 from ui import logic as L
@@ -677,27 +677,77 @@ def test_ac22_new_run_clears_last_problem_and_closes_bar(window, dialog_calls):
 
 
 # ---------------------------------------------------------------------------
-# AC 29 — first-run AdGuard detection
+# Download records: a pasted file name can later find its card (spec G7a)
 # ---------------------------------------------------------------------------
 
-def test_ac29_first_run_detects_and_logs_adguard(make_window, monkeypatch):
-    monkeypatch.setattr(
-        config, "auto_detect_adguard_extension_path",
-        lambda: "C:\\ext\\found")
-    win = make_window({"adguard_extension_path": ""})
+def test_marker_result_records_downloads(window):
+    from marker_range import loose_key
+    page = window.download_page
+    page.set_url_text(URL)
+    page.title_edit.setText("Episode")
+    window.start_run()
 
-    assert win.config["adguard_extension_path"] == "C:\\ext\\found"
-    assert win.save_config_calls
-    assert ("Auto-detected AdGuard AdBlocker: C:\\ext\\found"
-            in win.activity_page.text())
+    summary = complete_summary(completed=1, total=1)
+    summary["downloads"] = [{"filename": "Rainy Harbor.mp4",
+                             "card_text": "[Mira Sol] Rainy Harbor"}]
+    window.bridge.marker_result.emit(1, URL, summary)
+
+    assert config.recorded_card_text(window.config, URL, loose_key(
+        "Rainy Harbor.mp4")) == "[Mira Sol] Rainy Harbor"
+    assert window.save_config_calls
 
 
-def test_ac29_nonempty_adguard_skips_detector(make_window, monkeypatch):
-    from unittest import mock
-    detector = mock.Mock(return_value="C:\\ext\\found")
-    monkeypatch.setattr(config, "auto_detect_adguard_extension_path", detector)
-    make_window({"adguard_extension_path": "C:\\already"})
-    detector.assert_not_called()
+def test_page_range_result_records_downloads(window):
+    from marker_range import loose_key
+    page = window.download_page
+    page.set_url_text(URL)
+    page.set_mode(L.MODE_RANGE)
+    window.start_run()
+
+    results = {"page_url": URL, "downloaded": ["u"], "failed": [], "skipped": [],
+               "videos_found": 1, "pages_processed": 1,
+               "downloads": [{"filename": "Tin Roof.mp4", "card_text": "Tin Roof"}]}
+    window.bridge.download_result.emit(1, results)
+
+    assert config.recorded_card_text(window.config, URL, loose_key(
+        "Tin Roof.mp4")) == "Tin Roof"
+
+
+def _range_results(candidate):
+    return {"page_url": URL, "downloaded": ["u"], "failed": [], "skipped": [],
+            "videos_found": 1, "pages_processed": 1, "downloads": [],
+            "checkpoint_candidate": candidate}
+
+
+def test_complete_page_range_saves_checkpoint(window):
+    page = window.download_page
+    page.set_url_text(URL)
+    page.set_mode(L.MODE_RANGE)
+    window.start_run()
+
+    window.bridge.download_result.emit(1, _range_results("Rainy Harbor"))
+
+    assert window.config["marker_checkpoints"][URL] == "Rainy Harbor"
+    assert window.save_config_calls
+    assert page.checkpoint_label.text() == "Saved checkpoint: Rainy Harbor"
+    assert "Saved checkpoint: Rainy Harbor" in window.activity_page.text()
+
+
+def test_page_range_without_candidate_keeps_checkpoint(window):
+    window.config["marker_checkpoints"][URL] = CHECKPOINT
+    page = window.download_page
+    page.set_url_text(URL)
+    page.set_mode(L.MODE_RANGE)
+    window.start_run()
+
+    window.bridge.download_result.emit(1, _range_results(""))
+
+    assert window.config["marker_checkpoints"][URL] == CHECKPOINT
+
+
+def test_first_run_no_longer_touches_adguard(make_window):
+    win = make_window()
+    assert "AdGuard" not in win.activity_page.text()
 
 
 # ---------------------------------------------------------------------------
@@ -738,8 +788,9 @@ def test_ac30_download_page_has_one_text_push_button(window):
     # they are the mode switch, not action buttons, so they are excluded.
     buttons = [w for w in page.findChildren(QPushButton)
                if w.text() and not _descendant_of(w, page.mode_switch)]
-    assert len(buttons) == 1
-    assert buttons[0] is page.action_button
+    # The Download action and the optional Sign in button are the page's only
+    # text push buttons.
+    assert {b.objectName() for b in buttons} == {"actionButton", "signInButton"}
 
 
 # ---------------------------------------------------------------------------
@@ -747,7 +798,8 @@ def test_ac30_download_page_has_one_text_push_button(window):
 # ---------------------------------------------------------------------------
 
 _ALWAYS_VISIBLE = ("url_combo", "save_to_edit", "save_to_button", "mode_switch",
-                   "status_label", "action_button", "result_label")
+                   "status_label", "action_button", "result_label",
+                   "progress_view")
 _TITLE_VISIBLE = ("title_panel", "title_edit", "checkpoint_label")
 _RANGE_VISIBLE = ("range_panel", "from_spin", "to_spin")
 
@@ -868,7 +920,7 @@ def test_real_worker_delivers_to_mainwindow_on_gui_thread(
             super().log(message)
 
     class FakeMarker:
-        def __init__(self, config, log):
+        def __init__(self, config, log, on_progress=None):
             self._log = log
 
         async def run(self, url, title, exact=True):
@@ -937,3 +989,372 @@ def test_title_run_passes_exact_flag(window):
 def test_exact_title_not_persisted(window):
     window.download_page.exact_title_check.setChecked(False)
     assert not any("exact" in key for key in window.config)
+
+
+# ---------------------------------------------------------------------------
+# Dedicated site sign-in (plan item 2)
+# ---------------------------------------------------------------------------
+#
+# The Download page gains a "Sign in" button and a "Use saved sign-in" checkbox
+# beside the URL.  Manual sign-in is enabled by a valid URL alone, independent
+# of range/title validation, and never starts a download run.
+
+def test_signin_controls_exist_on_download_page(window):
+    page = window.download_page
+    assert page.sign_in_button is not None
+    assert page.sign_in_button.text() == "Sign in…"
+    assert page.use_sign_in_check is not None
+    assert page.use_sign_in_check.text() == "Saved sign-in"
+    assert page.sign_in_button.toolTip() == ""
+    page.set_url_text(URL)
+    window._refresh_sign_in()
+    assert page.use_sign_in_check.text() == "Saved sign-in"
+    assert page.use_sign_in_check.toolTip() == (
+        "Use saved sign-in for https://example.com")
+
+
+def test_no_sign_in_hint_paragraph(window):
+    page = window.download_page
+    assert not hasattr(page, "sign_in_hint")
+    for label in page.findChildren(CaptionLabel):
+        assert "never your everyday Chrome" not in label.text()
+
+
+def test_sign_in_link_emits_signal_without_opening_a_url(
+        window, qtbot, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl",
+                        lambda url: opened.append(url) or True)
+    page = window.download_page
+    page.set_url_text(URL)
+    window._refresh_sign_in()
+    with qtbot.waitSignal(page.sign_in_clicked, timeout=500):
+        page.sign_in_button.click()
+    assert opened == []
+
+
+def test_sign_in_note_hidden_when_empty_and_cleared_on_untick(window):
+    page = window.download_page
+    page.set_url_text(URL)
+    window._refresh_sign_in()
+    assert page.sign_in_note.isHidden()
+    page.set_sign_in_note("something")
+    assert not page.sign_in_note.isHidden()
+    page.use_sign_in_check.setChecked(True)
+    page.use_sign_in_check.setChecked(False)
+    assert page.sign_in_note.text() == ""
+    assert page.sign_in_note.isHidden()
+
+
+def test_failed_signin_note_points_to_activity(window):
+    page = window.download_page
+    page.set_url_text(URL)
+    window._refresh_sign_in()
+    page.sign_in_button.click()
+    window._on_signin_result(window._signin_run_id, False)
+    assert page.sign_in_note.text() == L.SIGN_IN_FAILED_TEXT
+
+
+def test_signin_starts_with_valid_url_even_without_title(window):
+    page = window.download_page
+    page.set_url_text(URL)
+    window._refresh_sign_in()              # the window pushes the URL's origin
+    page.title_edit.setText("")            # no title, no range: still signable
+    page.sign_in_button.click()
+    window.worker.start_signin.assert_called_once()
+    window.worker.start_marker.assert_not_called()
+    window.worker.start_page_range.assert_not_called()
+
+
+def test_signin_requires_a_valid_url(window):
+    page = window.download_page
+    page.set_url_text("")
+    window._refresh_sign_in()
+    page.sign_in_button.click()
+    window.worker.start_signin.assert_not_called()
+
+
+def test_start_run_never_launches_the_visible_signin(window):
+    page = window.download_page
+    # Title mode
+    page.set_url_text(URL)
+    page.title_edit.setText("Episode")
+    assert window.start_run() is True
+    window.worker.start_marker.assert_called_once()
+    window.worker.start_signin.assert_not_called()
+
+    # Range mode
+    window.bridge.finished.emit(1)
+    page.set_mode(L.MODE_RANGE)
+    page.set_url_text(URL)
+    assert window.start_run() is True
+    window.worker.start_page_range.assert_called_once()
+    window.worker.start_signin.assert_not_called()
+
+
+def test_signin_marks_run_snapshot_with_runtime_origin(window):
+    # Ticking "Use saved sign-in" derives the private runtime origin on the
+    # run's snapshot only, never on the live config.
+    page = window.download_page
+    page.set_url_text(URL)
+    window._refresh_sign_in()
+    page.use_sign_in_check.setChecked(True)
+    page.title_edit.setText("Episode")
+
+    assert window.start_run() is True
+    snapshot = window.worker.start_marker.call_args[0][3]
+    assert snapshot["runtime_sign_in_origin"] == "https://example.com"
+    assert "runtime_sign_in_origin" not in window.config
+
+
+# ---------------------------------------------------------------------------
+# Per-page video progress list (bridge.progress -> ProgressView)
+# ---------------------------------------------------------------------------
+
+def _page_event(page, count, pages_total=3, title="Episode", watched=0):
+    return {"kind": "page", "page": page, "pages_total": pages_total,
+            "videos": [{"id": (page, i), "title": f"{title} {page}.{i}"}
+                       for i in range(count)],
+            "watched": watched}
+
+
+def _start_range_run(window):
+    page = window.download_page
+    page.set_mode(L.MODE_RANGE)
+    page.set_url_text(URL)
+    assert window.start_run() is True
+    return window.current_run.run_id
+
+
+def test_progress_events_build_page_groups_and_status(window):
+    page = window.download_page
+    run_id = _start_range_run(window)
+    assert page.progress_bar.isVisible()
+
+    window.bridge.progress.emit(run_id, _page_event(1, 2))
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 0), "state": "done"})
+
+    view = page.progress_view
+    assert [g.page for g in view.model.groups] == [1]
+    assert view.group_widget(1) is not None
+    assert page.status() == "Page 1 of 3 · 1 of 2 downloaded"
+    assert not page.progress_bar.isVisible()
+
+
+def test_stale_run_progress_is_ignored(window):
+    page = window.download_page
+    run_id = _start_range_run(window)
+
+    window.bridge.progress.emit(run_id - 1, _page_event(1, 2))
+
+    assert page.progress_view.model.groups == []
+    assert page.progress_view.group_widget(1) is None
+    assert page.status() == L.STAGE_OPENING_BROWSER
+
+
+def test_progress_after_rows_keeps_status_over_stage(window):
+    page = window.download_page
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(run_id, _page_event(1, 2))
+
+    window.bridge.stage.emit(run_id, L.STAGE_WORKING_ON_PAGE)
+    window.log("--- Video 1/2 ---")
+    assert page.status() == "Page 1 of 3 · 0 of 2 downloaded"
+
+    window.worker.request_stop.return_value = True
+    window.stop_run()
+    assert page.status() == L.STOP_REQUESTED
+
+
+def test_active_row_shows_percent_bar(window, qtbot):
+    page = window.download_page
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(run_id, _page_event(1, 2))
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 0), "state": "active"})
+    window.bridge.progress.emit(
+        run_id, {"kind": "percent", "id": (1, 0), "percent": 68.4})
+    qtbot.wait(20)
+
+    view = page.progress_view
+    row = view.row_widget((1, 0))
+    assert row.bar.isVisible()
+    assert row.bar.value() == 68
+    assert row.percent_label.text() == "68%"
+    assert row.title_label.toolTip() == "Episode 1.0"
+
+    queued = view.row_widget((1, 1))
+    assert not queued.bar.isVisible()
+
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 0), "state": "done"})
+    assert not row.bar.isVisible()
+
+
+def test_clicking_header_collapses_group(window, qtbot):
+    page = window.download_page
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(run_id, _page_event(1, 2))
+    qtbot.wait(20)
+
+    view = page.progress_view
+    group = view.group_widget(1)
+    row = view.row_widget((1, 0))
+    assert row.isVisible()
+
+    qtbot.mouseClick(group.header, Qt.MouseButton.LeftButton)
+    assert not view.model.groups[0].expanded
+    assert not row.isVisible()
+
+    qtbot.mouseClick(group.header, Qt.MouseButton.LeftButton)
+    assert view.model.groups[0].expanded
+    assert row.isVisible()
+
+
+def test_new_run_clears_list_and_finished_run_keeps_it(window):
+    page = window.download_page
+    view = page.progress_view
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(run_id, _page_event(1, 2))
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 0), "state": "active"})
+
+    window.bridge.finished.emit(run_id)
+    assert page.status() == L.STAGE_READY
+    assert view.group_widget(1) is not None
+    assert view.model.groups[0].videos[0].state == "skipped"
+    assert "2 stopped" in view.group_widget(1).header_label.full_text()
+
+    run_id = _start_range_run(window)
+    assert view.model.groups == []
+    assert view.group_widget(1) is None
+    assert view.row_widget((1, 0)) is None
+
+
+def test_long_titles_and_many_pages_keep_minimum_size(window, qtbot):
+    page = window.download_page
+    minimum = window.minimumSize()
+    size = window.size()
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(
+        run_id, _page_event(1, 1, pages_total=30, title="short"))
+    qtbot.wait(50)
+    page.layout().invalidate()
+    layout_minimum = page.layout().minimumSize()
+
+    for n in range(2, 31):
+        window.bridge.progress.emit(
+            run_id, _page_event(n, 3, pages_total=30, title="x" * 200))
+    qtbot.wait(50)
+    page.layout().invalidate()
+
+    assert window.minimumSize() == minimum
+    assert window.size() == size
+    assert page.layout().minimumSize() == layout_minimum
+    row = page.progress_view.row_widget((30, 0))
+    assert row.title_label.toolTip() == "x" * 200 + " 30.0"
+
+
+def test_active_row_scrolls_into_view(window, qtbot):
+    page = window.download_page
+    view = page.progress_view
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(run_id, _page_event(1, 30))
+    qtbot.wait(50)
+    bar = view.scroll.verticalScrollBar()
+    assert bar.maximum() > 0
+    assert bar.value() == 0
+
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 29), "state": "active"})
+    qtbot.wait(50)
+
+    assert bar.value() > 0
+    row = view.row_widget((1, 29))
+    viewport = view.scroll.viewport()
+    top = row.mapTo(viewport, row.rect().topLeft()).y()
+    bottom = row.mapTo(viewport, row.rect().bottomLeft()).y()
+    assert 0 <= top and bottom <= viewport.height()
+
+
+def test_title_mode_progress_status(window):
+    page = window.download_page
+    page.set_url_text(URL)
+    page.title_edit.setText("Episode")
+    assert window.start_run() is True
+    run_id = window.current_run.run_id
+
+    window.bridge.progress.emit(
+        run_id, _page_event(1, 2, pages_total=None))
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 0), "state": "done"})
+
+    assert page.status() == "1 of 2 downloaded"
+    assert not page.progress_bar.isVisible()
+
+
+def test_progress_after_stop_request_keeps_stop_text(window):
+    page = window.download_page
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(run_id, _page_event(1, 2))
+
+    window.worker.request_stop.return_value = True
+    window.stop_run()
+    assert page.status() == L.STOP_REQUESTED
+
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 0), "state": "done"})
+    assert page.status() == L.STOP_REQUESTED
+
+
+def test_active_row_scrolls_into_view_right_after_its_page_event(qtbot):
+    # The normal start of a real page: its page event and its first active
+    # event arrive back to back, before the layout has placed the new group.
+    from ui.progress_view import ProgressView
+
+    view = ProgressView()
+    qtbot.addWidget(view)
+    view.resize(500, 200)
+    view.show()
+    qtbot.wait(30)
+
+    for n, count in ((1, 12), (2, 12)):
+        view.apply(_page_event(n, count))
+        for i in range(count):
+            state = "failed" if (n, i) == (2, 5) else "done"
+            view.apply({"kind": "video", "id": (n, i), "state": "active"})
+            view.apply({"kind": "video", "id": (n, i), "state": state})
+    view.apply(_page_event(3, 7))
+    view.apply({"kind": "video", "id": (3, 4), "state": "active"})
+    qtbot.wait(300)
+
+    bar = view.scroll.verticalScrollBar()
+    assert bar.value() > 0
+    row = view.row_widget((3, 4))
+    viewport = view.scroll.viewport()
+    top = row.mapTo(viewport, row.rect().topLeft()).y()
+    bottom = row.mapTo(viewport, row.rect().bottomLeft()).y()
+    assert 0 <= top and bottom <= viewport.height()
+
+
+def test_active_row_does_not_yank_a_user_who_scrolled_away(qtbot):
+    from ui.progress_view import ProgressView
+
+    view = ProgressView()
+    qtbot.addWidget(view)
+    view.resize(500, 200)
+    view.show()
+    qtbot.wait(30)
+    view.apply(_page_event(1, 30))
+    view.apply({"kind": "video", "id": (1, 28), "state": "active"})
+    qtbot.wait(100)
+    bar = view.scroll.verticalScrollBar()
+    assert bar.value() > 0
+
+    bar.setValue(0)
+    view.apply({"kind": "video", "id": (1, 28), "state": "done"})
+    view.apply({"kind": "video", "id": (1, 29), "state": "active"})
+    qtbot.wait(100)
+    assert bar.value() == 0
