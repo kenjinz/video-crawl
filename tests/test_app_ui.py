@@ -798,7 +798,8 @@ def test_ac30_download_page_has_one_text_push_button(window):
 # ---------------------------------------------------------------------------
 
 _ALWAYS_VISIBLE = ("url_combo", "save_to_edit", "save_to_button", "mode_switch",
-                   "status_label", "action_button", "result_label")
+                   "status_label", "action_button", "result_label",
+                   "progress_view")
 _TITLE_VISIBLE = ("title_panel", "title_edit", "checkpoint_label")
 _RANGE_VISIBLE = ("range_panel", "from_spin", "to_spin")
 
@@ -1056,3 +1057,152 @@ def test_signin_marks_run_snapshot_with_runtime_origin(window):
     snapshot = window.worker.start_marker.call_args[0][3]
     assert snapshot["runtime_sign_in_origin"] == "https://example.com"
     assert "runtime_sign_in_origin" not in window.config
+
+
+# ---------------------------------------------------------------------------
+# Per-page video progress list (bridge.progress -> ProgressView)
+# ---------------------------------------------------------------------------
+
+def _page_event(page, count, pages_total=3, title="Episode", watched=0):
+    return {"kind": "page", "page": page, "pages_total": pages_total,
+            "videos": [{"id": (page, i), "title": f"{title} {page}.{i}"}
+                       for i in range(count)],
+            "watched": watched}
+
+
+def _start_range_run(window):
+    page = window.download_page
+    page.set_mode(L.MODE_RANGE)
+    page.set_url_text(URL)
+    assert window.start_run() is True
+    return window.current_run.run_id
+
+
+def test_progress_events_build_page_groups_and_status(window):
+    page = window.download_page
+    run_id = _start_range_run(window)
+    assert page.progress_bar.isVisible()
+
+    window.bridge.progress.emit(run_id, _page_event(1, 2))
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 0), "state": "done"})
+
+    view = page.progress_view
+    assert [g.page for g in view.model.groups] == [1]
+    assert view.group_widget(1) is not None
+    assert page.status() == "Page 1 of 3 · 1 of 2 downloaded"
+    assert not page.progress_bar.isVisible()
+
+
+def test_stale_run_progress_is_ignored(window):
+    page = window.download_page
+    run_id = _start_range_run(window)
+
+    window.bridge.progress.emit(run_id - 1, _page_event(1, 2))
+
+    assert page.progress_view.model.groups == []
+    assert page.progress_view.group_widget(1) is None
+    assert page.status() == L.STAGE_OPENING_BROWSER
+
+
+def test_progress_after_rows_keeps_status_over_stage(window):
+    page = window.download_page
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(run_id, _page_event(1, 2))
+
+    window.bridge.stage.emit(run_id, L.STAGE_WORKING_ON_PAGE)
+    window.log("--- Video 1/2 ---")
+    assert page.status() == "Page 1 of 3 · 0 of 2 downloaded"
+
+    window.worker.request_stop.return_value = True
+    window.stop_run()
+    assert page.status() == L.STOP_REQUESTED
+
+
+def test_active_row_shows_percent_bar(window, qtbot):
+    page = window.download_page
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(run_id, _page_event(1, 2))
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 0), "state": "active"})
+    window.bridge.progress.emit(
+        run_id, {"kind": "percent", "id": (1, 0), "percent": 68.4})
+    qtbot.wait(20)
+
+    view = page.progress_view
+    row = view.row_widget((1, 0))
+    assert row.bar.isVisible()
+    assert row.bar.value() == 68
+    assert row.percent_label.text() == "68%"
+    assert row.title_label.toolTip() == "Episode 1.0"
+
+    queued = view.row_widget((1, 1))
+    assert not queued.bar.isVisible()
+
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 0), "state": "done"})
+    assert not row.bar.isVisible()
+
+
+def test_clicking_header_collapses_group(window, qtbot):
+    page = window.download_page
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(run_id, _page_event(1, 2))
+    qtbot.wait(20)
+
+    view = page.progress_view
+    group = view.group_widget(1)
+    row = view.row_widget((1, 0))
+    assert row.isVisible()
+
+    qtbot.mouseClick(group.header, Qt.MouseButton.LeftButton)
+    assert not view.model.groups[0].expanded
+    assert not row.isVisible()
+
+    qtbot.mouseClick(group.header, Qt.MouseButton.LeftButton)
+    assert view.model.groups[0].expanded
+    assert row.isVisible()
+
+
+def test_new_run_clears_list_and_finished_run_keeps_it(window):
+    page = window.download_page
+    view = page.progress_view
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(run_id, _page_event(1, 2))
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 0), "state": "active"})
+
+    window.bridge.finished.emit(run_id)
+    assert page.status() == L.STAGE_READY
+    assert view.group_widget(1) is not None
+    assert view.model.groups[0].videos[0].state == "skipped"
+    assert "2 stopped" in view.group_widget(1).header_label.full_text()
+
+    run_id = _start_range_run(window)
+    assert view.model.groups == []
+    assert view.group_widget(1) is None
+    assert view.row_widget((1, 0)) is None
+
+
+def test_long_titles_and_many_pages_keep_minimum_size(window, qtbot):
+    page = window.download_page
+    minimum = window.minimumSize()
+    size = window.size()
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(
+        run_id, _page_event(1, 1, pages_total=30, title="short"))
+    qtbot.wait(50)
+    page.layout().invalidate()
+    layout_minimum = page.layout().minimumSize()
+
+    for n in range(2, 31):
+        window.bridge.progress.emit(
+            run_id, _page_event(n, 3, pages_total=30, title="x" * 200))
+    qtbot.wait(50)
+    page.layout().invalidate()
+
+    assert window.minimumSize() == minimum
+    assert window.size() == size
+    assert page.layout().minimumSize() == layout_minimum
+    row = page.progress_view.row_widget((30, 0))
+    assert row.title_label.toolTip() == "x" * 200 + " 30.0"

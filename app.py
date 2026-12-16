@@ -144,6 +144,7 @@ class MainWindow(FluentWindow):
 
         self.bridge.log.connect(self.log)
         self.bridge.stage.connect(self._on_stage)
+        self.bridge.progress.connect(self._on_progress)
         self.bridge.download_result.connect(self._on_download_result)
         self.bridge.marker_result.connect(self._on_marker_result)
         self.bridge.finished.connect(self._on_finished)
@@ -267,6 +268,7 @@ class MainWindow(FluentWindow):
             status = logic.STAGE_OPENING_BROWSER
         page.set_status(status)
         page.set_running(True)
+        page.progress_view.reset()
 
         # The worker gets a snapshot of the config as it is at run start.
         # Editing Save to or the Settings page mutates the live dict after
@@ -320,7 +322,9 @@ class MainWindow(FluentWindow):
         try:
             stage = logic.stage_from_log(run, text)
             if stage is not None:
-                self.download_page.set_status(stage)
+                # Once the list has rows, its counts are the status line.
+                if not self.download_page.progress_view.model.has_rows:
+                    self.download_page.set_status(stage)
                 run.downloading = True
         except Exception:  # noqa: BLE001 - the transcript must still get the line
             pass
@@ -354,7 +358,25 @@ class MainWindow(FluentWindow):
         # A later stage never replaces a stop request or a downloading stage.
         if run.stop == "requested" or run.downloading:
             return
+        # Once the list has rows, its counts are the status line.
+        if self.download_page.progress_view.model.has_rows:
+            return
         self.download_page.set_status(text)
+
+    def _on_progress(self, run_id: int, event) -> None:
+        """A progress event for the live run feeds the Download page list."""
+        run = self.current_run
+        if run is None or run.run_id != run_id:
+            return
+        page = self.download_page
+        view = page.progress_view
+        view.apply(event)
+        if not view.model.has_rows:
+            return
+        page.hide_busy_bar()
+        # A stop request's status text stays until the run ends.
+        if run.stop != "requested":
+            page.set_status(view.model.status_text(run.kind))
 
     # --- run results -----------------------------------------------------------
 
@@ -401,6 +423,7 @@ class MainWindow(FluentWindow):
             return
         if not run.has_result:
             self.download_page.set_result(logic.NO_RESULT_TEXT)
+        self.download_page.progress_view.finish()
         self.download_page.set_status(logic.STAGE_READY)
         self.download_page.set_running(False)
         self.current_run = None

@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtWidgets import (
-    QFormLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget,
+    QFormLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
     BodyLabel, CardWidget, CaptionLabel, CheckBox, EditableComboBox, FluentIcon,
@@ -13,6 +13,7 @@ from qfluentwidgets import (
 
 import ui.logic as logic
 from ui import dialogs
+from ui.progress_view import ProgressView
 
 # URLs longer than this are elided in the dropdown row; the tooltip keeps
 # the full text.
@@ -253,12 +254,17 @@ class DownloadPage(QWidget):
         # Progress card
         self.status_label = BodyLabel(logic.STAGE_READY, self)
         self.status_label.setObjectName("statusLabel")
+        # The status line's text grows with the run's counts; it must never
+        # widen the window, so the layout ignores its text width.
+        self.status_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.action_button = PrimaryPushButton(
             FluentIcon.DOWNLOAD, "Download", self)
         self.action_button.setObjectName("actionButton")
         self.progress_bar = IndeterminateProgressBar(self, start=False)
         self.progress_bar.setObjectName("progressBar")
         self.progress_bar.hide()
+        self.progress_view = ProgressView(self)
         self.result_label = BodyLabel("", self)
         self.result_label.setObjectName("resultLabel")
         self.result_label.setWordWrap(True)
@@ -357,15 +363,17 @@ class DownloadPage(QWidget):
         status_row.addWidget(self.action_button, 0, Qt.AlignmentFlag.AlignRight)
         progress_layout.addLayout(status_row)
         progress_layout.addWidget(self.progress_bar)
+        progress_layout.addWidget(self.progress_view, 1)
         progress_layout.addWidget(self.result_label)
 
+        # The Progress card takes the page's remaining height: many pages
+        # scroll inside its list instead of growing the window.
         page = QVBoxLayout(self)
         page.setContentsMargins(20, 14, 20, 14)
         page.setSpacing(12)
         page.addWidget(source)
         page.addWidget(what)
-        page.addWidget(progress)
-        page.addStretch(1)
+        page.addWidget(progress, 1)
         self._set_tab_order()
 
     def _set_tab_order(self) -> None:
@@ -627,11 +635,15 @@ class DownloadPage(QWidget):
             self.action_button.setIcon(FluentIcon.DOWNLOAD)
             self.action_button.setText("Download")
             self.action_button.setEnabled(True)
-            self.progress_bar.hide()
-            self.progress_bar.stop()
+            self.hide_busy_bar()
         # A run and a sign-in window never overlap: while a run is live,
         # the Sign in button stays out of reach.
         self._apply_sign_in_availability()
+
+    def hide_busy_bar(self) -> None:
+        """Hide and stop the indeterminate bar (the list now shows progress)."""
+        self.progress_bar.hide()
+        self.progress_bar.stop()
 
     def set_stop_pending(self) -> None:
         """Stop was pressed; the button waits for the run to end."""
