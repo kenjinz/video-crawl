@@ -79,12 +79,13 @@ class VideoResolver:
     """Resolve and download cards for one run (one name allocator per run)."""
 
     def __init__(self, session, config: dict, log, names: NameAllocator,
-                 downloader_cls=YtDlpDownloader):
+                 downloader_cls=YtDlpDownloader, on_percent=None):
         self.session = session
         self.config = config
         self.log = log
         self.names = names
         self.downloader_cls = downloader_cls
+        self.on_percent = on_percent
         # One origin for the whole signed job, snapshotted once from the
         # run's private runtime key. A public run stays public — a linked
         # card whose origin happens to sit in the enabled-origins list
@@ -115,8 +116,15 @@ class VideoResolver:
         except ValueError:
             return card.detail_url
 
+    def _make_downloader(self, config: dict):
+        # Only pass on_percent when set, so downloader fakes that take
+        # (config, log) keep working.
+        if self.on_percent is None:
+            return self.downloader_cls(config, self.log)
+        return self.downloader_cls(config, self.log, on_percent=self.on_percent)
+
     async def fetch(self, card: Card) -> Outcome:
-        probe = self.downloader_cls(self.config, self.log)
+        probe = self._make_downloader(self.config)
         if probe.is_likely_supported(card.detail_url):
             self.log("  yt-dlp: native extractor available — downloading directly...")
             if self._signed(card):
@@ -194,7 +202,7 @@ class VideoResolver:
         # Escape "%" so yt-dlp takes the title literally, not as a template field.
         escaped = stem.replace("%", "%%")
         outtmpl = os.path.join(self.config.get("download_dir", ""), f"{escaped}.%(ext)s")
-        downloader = self.downloader_cls(dict(self.config, outtmpl=outtmpl), self.log)
+        downloader = self._make_downloader(dict(self.config, outtmpl=outtmpl))
         if self._signed(card):
             # The actual target URL (path included): the jar's rules decide
             # what the browser would have sent, then the session bounds the

@@ -171,10 +171,14 @@ class YtDlpDownloader:
     captured headers/cookies.
     """
 
-    def __init__(self, config: dict, log_callback=None):
+    def __init__(self, config: dict, log_callback=None, on_percent=None):
         self.config = config
         self.log = log_callback or print
+        # Optional callable(float): whole-percent progress from yt-dlp. When
+        # set it replaces the 10 % log lines.
+        self.on_percent = on_percent
         self._last_logged_pct = -1
+        self._last_reported_pct = -1
         # Final path of the last downloaded file (after merging), or "".
         self.last_filepath = ""
         # True after a failed download whose yt-dlp error says the video
@@ -320,6 +324,11 @@ class YtDlpDownloader:
             speed = d.get("_speed_str", "?").strip()
             try:
                 pct = float(pct_str.rstrip("%"))
+                if self.on_percent is not None:
+                    if int(pct) != self._last_reported_pct:
+                        self._last_reported_pct = int(pct)
+                        self.on_percent(pct)
+                    return
                 bucket = int(pct // 10) * 10
                 if bucket > self._last_logged_pct:
                     self._last_logged_pct = bucket
@@ -330,9 +339,11 @@ class YtDlpDownloader:
             filename = os.path.basename(d.get("filename", "?"))
             self.log(f"    Finished: {filename}")
             self._last_logged_pct = -1
+            self._last_reported_pct = -1
         elif status == "error":
             self.log("    yt-dlp reported an error during download")
             self._last_logged_pct = -1
+            self._last_reported_pct = -1
 
     def _build_opts(
         self,
