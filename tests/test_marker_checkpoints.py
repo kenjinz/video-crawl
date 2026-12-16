@@ -213,3 +213,48 @@ def test_checkpoint_survives_config_file_round_trip(tmp_path, monkeypatch):
     assert config.get_marker_checkpoint(
         reloaded, 'https://example.com/video-category/a/'
     ) == '[作者] Café Alpha'
+
+
+# --- download records (pasted file name -> card text, spec G7a) -------------
+
+def test_record_downloads_and_lookup():
+    import config as cfg
+    conf = {}
+    cfg.record_downloads(conf, "https://example-site.com/video-category/amv/page/3/",
+                         [("rainy harbor", "[Mira Sol] Rainy Harbor")])
+    assert cfg.recorded_card_text(
+        conf, "https://example-site.com/video-category/amv/", "rainy harbor") == (
+        "[Mira Sol] Rainy Harbor")
+    assert cfg.recorded_card_text(conf, "https://example-site.com/video-category/amv/",
+                                  "unknown") == ""
+    assert cfg.recorded_card_text({}, "https://example-site.com/x/", "rainy harbor") == ""
+
+
+def test_record_downloads_caps_per_url():
+    import config as cfg
+    conf = {}
+    url = "https://example-site.com/video-category/amv/"
+    cfg.record_downloads(conf, url, [(f"k{i}", f"t{i}") for i in range(5003)])
+    records = conf["download_records"][cfg.normalize_marker_checkpoint_url(url)]
+    assert len(records) == 5000
+    assert "k0" not in records and "k5002" in records
+
+
+def test_record_downloads_ignores_bad_input():
+    import config as cfg
+    conf = {"download_records": "corrupt"}
+    cfg.record_downloads(conf, "not a url", [("a", "b")])
+    cfg.record_downloads(conf, "https://example-site.com/x/", [("", "b"), ("a", "")])
+    assert cfg.recorded_card_text(conf, "https://example-site.com/x/", "a") == ""
+
+
+def test_load_drops_adguard_and_show_browser(tmp_path, monkeypatch):
+    import json
+    import config as cfg
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"adguard_extension_path": "C:/x", "show_browser": True,
+                                "download_dir": "D:/dl"}), encoding="utf-8")
+    monkeypatch.setattr(cfg, "CONFIG_FILE", str(path))
+    loaded = cfg.load_config()
+    assert "adguard_extension_path" not in loaded and "show_browser" not in loaded
+    assert loaded["download_dir"] == "D:/dl"

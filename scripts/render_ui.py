@@ -23,7 +23,6 @@ SAMPLE_CONFIG = {
         "https://example.com/amv/",
     ],
     "chrome_user_data_dir": "",
-    "adguard_extension_path": "",
     "yt_dlp_format": "bv*+ba/b",
     "timeout_page_load": 60000,
     "timeout_between_videos": 3000,
@@ -100,7 +99,6 @@ def main() -> int:
 
     # The render must not touch the user's config.json or Chrome profile.
     cfg.save_config = lambda *a, **k: None
-    cfg.auto_detect_adguard_extension_path = lambda: ""
     cfg.ensure_download_dir = lambda *a, **k: None
 
     import ui.logic as logic

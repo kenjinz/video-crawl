@@ -677,27 +677,77 @@ def test_ac22_new_run_clears_last_problem_and_closes_bar(window, dialog_calls):
 
 
 # ---------------------------------------------------------------------------
-# AC 29 — first-run AdGuard detection
+# Download records: a pasted file name can later find its card (spec G7a)
 # ---------------------------------------------------------------------------
 
-def test_ac29_first_run_detects_and_logs_adguard(make_window, monkeypatch):
-    monkeypatch.setattr(
-        config, "auto_detect_adguard_extension_path",
-        lambda: "C:\\ext\\found")
-    win = make_window({"adguard_extension_path": ""})
+def test_marker_result_records_downloads(window):
+    from marker_range import loose_key
+    page = window.download_page
+    page.set_url_text(URL)
+    page.title_edit.setText("Episode")
+    window.start_run()
 
-    assert win.config["adguard_extension_path"] == "C:\\ext\\found"
-    assert win.save_config_calls
-    assert ("Auto-detected AdGuard AdBlocker: C:\\ext\\found"
-            in win.activity_page.text())
+    summary = complete_summary(completed=1, total=1)
+    summary["downloads"] = [{"filename": "Rainy Harbor.mp4",
+                             "card_text": "[Mira Sol] Rainy Harbor"}]
+    window.bridge.marker_result.emit(1, URL, summary)
+
+    assert config.recorded_card_text(window.config, URL, loose_key(
+        "Rainy Harbor.mp4")) == "[Mira Sol] Rainy Harbor"
+    assert window.save_config_calls
 
 
-def test_ac29_nonempty_adguard_skips_detector(make_window, monkeypatch):
-    from unittest import mock
-    detector = mock.Mock(return_value="C:\\ext\\found")
-    monkeypatch.setattr(config, "auto_detect_adguard_extension_path", detector)
-    make_window({"adguard_extension_path": "C:\\already"})
-    detector.assert_not_called()
+def test_page_range_result_records_downloads(window):
+    from marker_range import loose_key
+    page = window.download_page
+    page.set_url_text(URL)
+    page.set_mode(L.MODE_RANGE)
+    window.start_run()
+
+    results = {"page_url": URL, "downloaded": ["u"], "failed": [], "skipped": [],
+               "videos_found": 1, "pages_processed": 1,
+               "downloads": [{"filename": "Tin Roof.mp4", "card_text": "Tin Roof"}]}
+    window.bridge.download_result.emit(1, results)
+
+    assert config.recorded_card_text(window.config, URL, loose_key(
+        "Tin Roof.mp4")) == "Tin Roof"
+
+
+def _range_results(candidate):
+    return {"page_url": URL, "downloaded": ["u"], "failed": [], "skipped": [],
+            "videos_found": 1, "pages_processed": 1, "downloads": [],
+            "checkpoint_candidate": candidate}
+
+
+def test_complete_page_range_saves_checkpoint(window):
+    page = window.download_page
+    page.set_url_text(URL)
+    page.set_mode(L.MODE_RANGE)
+    window.start_run()
+
+    window.bridge.download_result.emit(1, _range_results("Rainy Harbor"))
+
+    assert window.config["marker_checkpoints"][URL] == "Rainy Harbor"
+    assert window.save_config_calls
+    assert page.checkpoint_label.text() == "Saved checkpoint: Rainy Harbor"
+    assert "Saved checkpoint: Rainy Harbor" in window.activity_page.text()
+
+
+def test_page_range_without_candidate_keeps_checkpoint(window):
+    window.config["marker_checkpoints"][URL] = CHECKPOINT
+    page = window.download_page
+    page.set_url_text(URL)
+    page.set_mode(L.MODE_RANGE)
+    window.start_run()
+
+    window.bridge.download_result.emit(1, _range_results(""))
+
+    assert window.config["marker_checkpoints"][URL] == CHECKPOINT
+
+
+def test_first_run_no_longer_touches_adguard(make_window):
+    win = make_window()
+    assert "AdGuard" not in win.activity_page.text()
 
 
 # ---------------------------------------------------------------------------

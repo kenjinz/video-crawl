@@ -42,12 +42,11 @@ async def _run(args) -> int:
                   f"{result.pages_scanned} page(s) ({result.reason}). "
                   f"Nothing would be downloaded.")
             return 1
-        print(f"\n[dry-run] Marker matched: {result.marker.label}")
+        print(f"\n[dry-run] Marker matched: {result.marker.text}")
         print(f"[dry-run] Would download {len(result.to_download)} video(s):")
         for card in result.to_download:
-            src = card.mp4_url or "(detail-page fallback)"
-            print(f"  {card.page:>2}.{card.position:<2} {card.author} - {card.title}")
-            print(f"       {src}")
+            print(f"  {card.page:>2}.{card.position:<2} {card.text}")
+            print(f"       {card.detail_url}")
         return 0
 
     summary = await downloader.run(args.url, args.title, max_pages=args.max_pages)

@@ -13,7 +13,6 @@ from dataclasses import dataclass
 # matches.
 PROBLEM_PREFIXES: tuple[str, ...] = (
     "ERROR: ",
-    "ERROR launching browser: ",
     "Marker checkpoint could not be saved: ",
     "[dl] FAILED after ",
 )
@@ -23,7 +22,7 @@ PROBLEM_PREFIXES: tuple[str, ...] = (
 # DOTALL: a title may contain a newline, and the message is one log item.
 MARKER_DOWNLOADING: re.Pattern = re.compile(
     r"Marker matched: '.*'\. Downloading [1-9]\d* video\(s\)\.", re.DOTALL)
-# orchestrator.py logs this, with its leading blank line, before every video.
+# engine/page_range.py logs this, with its leading blank line, before every video.
 VIDEO_STARTED: re.Pattern = re.compile(r"\n--- Video [1-9]\d*/[1-9]\d* ---")
 
 RESPONSIBLE_USE_NOTICE: str = (
@@ -33,7 +32,7 @@ RESPONSIBLE_USE_NOTICE: str = (
 
 # Stage and status texts
 STAGE_READY = "Ready"
-STAGE_OPENING_BROWSER = "Opening browser..."
+STAGE_OPENING_BROWSER = "Reading the page..."
 STAGE_WORKING_ON_PAGE = "Working on the page..."
 STAGE_SEARCHING_TITLE = "Searching for title..."
 STAGE_DOWNLOADING_NEWER = "Downloading newer videos..."
@@ -194,6 +193,8 @@ def marker_result_text(summary: dict) -> str:
         return f"Finished: {counts}"
     if reason == "stopped":
         return f"Stopped: {unfinished_counts}"
+    if reason == "not_understood":
+        return "Could not understand this site. Nothing downloaded."
     if reason == "render_failed":
         return "Search failed: a page did not load."
     if reason == "cap_reached":
@@ -239,7 +240,7 @@ def parse_timeout(text: str) -> int | None:
 
 
 def merge_settings(live: dict, *, chrome_user_data_dir: str,
-                   adguard_extension_path: str, yt_dlp_format: str,
+                   yt_dlp_format: str,
                    timeout_page_load: int, timeout_between_videos: int,
                    page_number_selector: str) -> dict:
     """A new config: live plus the settings-page fields. live is not mutated.
@@ -250,7 +251,6 @@ def merge_settings(live: dict, *, chrome_user_data_dir: str,
     """
     merged = dict(live)
     merged["pagination"] = dict(live.get("pagination") or {})
-    merged["adguard_extension_path"] = adguard_extension_path
     merged["chrome_user_data_dir"] = chrome_user_data_dir
     merged["yt_dlp_format"] = yt_dlp_format.strip() or DEFAULT_YTDLP_FORMAT
     merged["timeout_page_load"] = timeout_page_load

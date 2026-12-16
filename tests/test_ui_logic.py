@@ -29,7 +29,6 @@ def make_run(kind=L.MODE_RANGE, pages=None, stop="", downloading=False):
 def test_problem_prefixes_are_the_legacy_anchors():
     assert L.PROBLEM_PREFIXES == (
         "ERROR: ",
-        "ERROR launching browser: ",
         "Marker checkpoint could not be saved: ",
         "[dl] FAILED after ",
     )
@@ -76,7 +75,6 @@ def test_log_line_broken_str_gets_placeholder():
 
 @pytest.mark.parametrize("line,expected", [
     ("ERROR: boom", True),
-    ("ERROR launching browser: x", True),
     ("Marker checkpoint could not be saved: x", True),
     ("[dl] FAILED after 6 attempts: x", True),
     ("[scan] page 3 failed to render twice", True),
@@ -347,7 +345,7 @@ def test_merge_settings_copies_and_never_mutates_live():
                        "page_number_selector": ".keep"},
     }
     merged = L.merge_settings(
-        live, chrome_user_data_dir="", adguard_extension_path="",
+        live, chrome_user_data_dir="",
         yt_dlp_format="", timeout_page_load=5, timeout_between_videos=6,
         page_number_selector="",
     )
@@ -367,7 +365,7 @@ def test_merge_settings_copies_and_never_mutates_live():
 def test_merge_settings_nonblank_selector_replaces_and_is_stripped():
     live = {"pagination": {"page_number_selector": ".keep"}}
     merged = L.merge_settings(
-        live, chrome_user_data_dir="", adguard_extension_path="",
+        live, chrome_user_data_dir="",
         yt_dlp_format="bv*", timeout_page_load=1, timeout_between_videos=2,
         page_number_selector="  .new  ",
     )
@@ -391,3 +389,15 @@ def test_ui_logic_imports_no_qt_modules():
         capture_output=True, text=True,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_stage_text_no_longer_mentions_a_browser():
+    assert L.STAGE_OPENING_BROWSER == "Reading the page..."
+
+
+def test_marker_result_text_for_unreadable_site():
+    summary = {"matched": False, "reason": "not_understood", "pages_scanned": 1,
+               "completed": 0, "failed": 0, "skipped": 0, "total": 0,
+               "exact_match": True}
+    assert L.marker_result_text(summary) == (
+        "Could not understand this site. Nothing downloaded.")

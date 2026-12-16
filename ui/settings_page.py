@@ -124,21 +124,12 @@ class SettingsPage(QWidget):
             self.chrome_dir_edit, "Select Chrome User Data Directory",
             lambda: self.commit())
         self.chrome_dir_button.setObjectName("chromeDirButton")
-        self.adguard_edit = edit("adguardEdit")
-        self.adguard_button = _folder_button(
-            self.adguard_edit, "Select AdGuard AdBlocker Extension Directory",
-            lambda: self.commit())
-        self.adguard_button.setObjectName("adguardButton")
 
         browser = SettingCardGroup("Browser", self)
         browser.addSettingCard(_EditSettingCard(
             FluentIcon.GLOBE, "Chrome user data directory",
             "Leave it empty to use a temporary profile.",
             self.chrome_dir_edit, self.chrome_dir_button, self))
-        browser.addSettingCard(_EditSettingCard(
-            FluentIcon.BROOM, "AdGuard extension path (optional)",
-            "Fetched automatically on launch when left empty.",
-            self.adguard_edit, self.adguard_button, self))
 
         # Download
         self.ytdlp_format_edit = edit("ytdlpFormatEdit")
@@ -196,7 +187,7 @@ class SettingsPage(QWidget):
 
         # Every finished edit commits; a folder pick sets the field and
         # commits too (setText alone does not fire editingFinished).
-        for line_edit in (self.chrome_dir_edit, self.adguard_edit,
+        for line_edit in (self.chrome_dir_edit,
                           self.ytdlp_format_edit, self.timeout_page_edit,
                           self.timeout_between_edit, self.page_selector_edit):
             line_edit.editingFinished.connect(lambda: self.commit())
@@ -207,7 +198,6 @@ class SettingsPage(QWidget):
         """Refill every field from the live config."""
         config = self._get_config()
         self.chrome_dir_edit.setText(config.get("chrome_user_data_dir", ""))
-        self.adguard_edit.setText(config.get("adguard_extension_path", ""))
         self.ytdlp_format_edit.setText(
             config.get("yt_dlp_format", logic.DEFAULT_YTDLP_FORMAT))
         self.timeout_page_edit.setText(
@@ -231,7 +221,6 @@ class SettingsPage(QWidget):
         merged = logic.merge_settings(
             live,
             chrome_user_data_dir=self.chrome_dir_edit.text(),
-            adguard_extension_path=self.adguard_edit.text(),
             yt_dlp_format=self.ytdlp_format_edit.text(),
             timeout_page_load=timeout_page,
             timeout_between_videos=timeout_between,
