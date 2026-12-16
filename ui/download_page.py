@@ -485,9 +485,6 @@ class DownloadPage(QWidget):
         self.sign_in_note.setText(text)
         self.sign_in_note.setVisible(bool(text))
 
-    def sign_in_note(self) -> str:
-        return self.sign_in_note.text()
-
     def set_sign_in_busy(self, busy: bool) -> None:
         """While a sign-in window is open, both actions stay disabled."""
         self._sign_in_busy = busy

@@ -722,3 +722,16 @@ async def test_marker_percent_callback_only_when_progress_set():
     assert "on_percent" in seen[0] and "on_percent" not in seen[1]
     seen[0]["on_percent"](42.0)
     assert events[-1] == {"kind": "percent", "id": (1, 1), "percent": 42.0}
+
+
+async def test_marker_blank_card_text_falls_back_to_video_position(monkeypatch):
+    import dataclasses
+    real = marker_range.read_cards
+    monkeypatch.setattr(marker_range, "read_cards", lambda *a: [
+        dataclasses.replace(c, text="" if "Alpha" in c.text else c.text)
+        for c in real(*a)])
+    dl, events = _dl_events()
+    with _engine(_pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")])):
+        await dl.run(_LISTING, "bravo")
+    page = next(e for e in events if e["kind"] == "page")
+    assert [v["title"] for v in page["videos"]] == ["Video 1"]

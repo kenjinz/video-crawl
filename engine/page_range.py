@@ -135,9 +135,12 @@ class PageRangeRun:
                 self.log(f"\n{'=' * 50}\nPAGE {n} of {end}\n{'=' * 50}")
                 if not fresh:
                     self.log("No video links found on this page.")
-                elif eligible:
+                else:
+                    # A page of only watched cards still shows (and advances
+                    # the page counter) with an empty video list.
                     self._emit({"kind": "page", "page": n, "pages_total": end,
-                                "videos": [{"id": (c.page, c.position), "title": c.text}
+                                "videos": [{"id": (c.page, c.position),
+                                            "title": c.text or f"Video {c.position}"}
                                            for c in eligible],
                                 "watched": watched_now})
                     await self._download_page(resolver, eligible, results, signed)

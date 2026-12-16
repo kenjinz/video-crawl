@@ -1336,3 +1336,24 @@ def test_active_row_scrolls_into_view_right_after_its_page_event(qtbot):
     top = row.mapTo(viewport, row.rect().topLeft()).y()
     bottom = row.mapTo(viewport, row.rect().bottomLeft()).y()
     assert 0 <= top and bottom <= viewport.height()
+
+
+def test_active_row_does_not_yank_a_user_who_scrolled_away(qtbot):
+    from ui.progress_view import ProgressView
+
+    view = ProgressView()
+    qtbot.addWidget(view)
+    view.resize(500, 200)
+    view.show()
+    qtbot.wait(30)
+    view.apply(_page_event(1, 30))
+    view.apply({"kind": "video", "id": (1, 28), "state": "active"})
+    qtbot.wait(100)
+    bar = view.scroll.verticalScrollBar()
+    assert bar.value() > 0
+
+    bar.setValue(0)
+    view.apply({"kind": "video", "id": (1, 28), "state": "done"})
+    view.apply({"kind": "video", "id": (1, 29), "state": "active"})
+    qtbot.wait(100)
+    assert bar.value() == 0

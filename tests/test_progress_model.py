@@ -66,3 +66,10 @@ def test_finish_turns_queued_and_active_into_stopped():
 def test_reset_and_malformed_events():
     m = pm.ProgressModel(); m.apply(page(1, 1)); m.reset(); assert not m.has_rows
     assert m.apply({"kind": "nonsense"}) is None and m.apply({}) is None
+
+
+def test_fully_watched_page_advances_status_and_has_plain_header():
+    m = pm.ProgressModel(); m.apply(page(1, 2, total=5)); m.apply(page(3, 0, total=5, watched=12))
+    assert m.status_text(MODE_RANGE) == "Page 3 of 5 · 0 of 2 downloaded"
+    g = m.groups[1]
+    assert m.header_text(g) == "Page 3   0/0 · 12 watched skipped"

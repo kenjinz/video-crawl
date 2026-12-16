@@ -164,6 +164,8 @@ class ProgressView(QWidget):
         self.setObjectName("progressView")
         self.model = ProgressModel()
         self._groups: dict[int, _PageGroupWidget] = {}
+        self._last_active = None   # id of the row that was active last
+        self._scroll_pending = False
 
         self.scroll = ScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -200,9 +202,12 @@ class ProgressView(QWidget):
             self._list.removeWidget(widget)
             widget.deleteLater()
         self._groups = {}
+        self._last_active = None
 
     def apply(self, event: dict) -> None:
         """Feed one engine event; only the changed group is re-rendered."""
+        activating = event.get("kind") == "video" and event.get("state") == ACTIVE
+        following = self._following() if activating else False
         page = self.model.apply(event)
         if page is None:
             return
@@ -218,8 +223,10 @@ class ProgressView(QWidget):
             self._list.insertWidget(self._list.count() - 1, widget)
             self._groups[page] = widget
         self._render(group)
-        if event.get("kind") == "video" and event.get("state") == ACTIVE:
-            self._scroll_to(event.get("id"))
+        if activating:
+            self._last_active = tuple(event.get("id"))
+            if following:
+                self._scroll_to(event.get("id"))
 
     def finish(self) -> None:
         """The run ended: unfinished rows become stopped; keep the list."""
@@ -245,12 +252,37 @@ class ProgressView(QWidget):
 
     # --- internals ---------------------------------------------------------
 
+    def _following(self) -> bool:
+        """True unless the user scrolled away from the active video.
+
+        Following: nothing was active yet, a follow scroll is still queued,
+        or the previously active row (its group header if the group is
+        collapsed) is at least partly in the viewport.
+        """
+        if self._last_active is None or self._scroll_pending:
+            return True
+        target = self.row_widget(self._last_active)
+        if target is None:
+            return True
+        if not target.isVisible():
+            target = next((w for w in self._groups.values()
+                           if self._last_active in w.rows), None)
+            if target is None or not target.isVisible():
+                return True
+        viewport = self.scroll.viewport()
+        top = target.mapTo(viewport, target.rect().topLeft()).y()
+        bottom = target.mapTo(viewport, target.rect().bottomLeft()).y()
+        return bottom > 0 and top < viewport.height()
+
     def _scroll_to(self, id) -> None:
         """Bring a row into view once the layout has placed it (next turn
         of the event loop, after an expand or a new group)."""
         key = tuple(id)
 
+        self._scroll_pending = True
+
         def scroll() -> None:
+            self._scroll_pending = False
             row = self.row_widget(key)  # None if a reset removed it
             if row is not None and row.isVisible():
                 # A group added in the same burst may not be placed yet:

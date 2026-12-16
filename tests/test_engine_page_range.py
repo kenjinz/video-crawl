@@ -452,3 +452,27 @@ async def test_signed_run_events_carry_no_urls():
     cfg[site_profile.RUNTIME_ORIGIN_KEY] = "http://127.0.0.1:8000"
     events, _ = await run_events(cfg, GRID)
     assert events and "http" not in repr(events)
+
+
+async def test_page_range_all_watched_page_emits_empty_page_event():
+    first = _watch_grid_cards(fixture_page("grid/list.html", GRID),
+                             "blue-hour", "tin-roof", "late-tram")
+    FakeSession.reset({GRID: first})
+    events, _ = await run_events(run_config(), GRID)
+    pages = [e for e in events if e["kind"] == "page"]
+    assert len(pages) == 1
+    assert pages[0]["page"] == 1 and pages[0]["videos"] == []
+    assert pages[0]["watched"] == 3
+    assert _video_states(events) == []
+
+
+async def test_page_range_blank_card_text_falls_back_to_video_position(monkeypatch):
+    import dataclasses
+    import engine.page_range as pr
+    real = pr.read_cards
+    monkeypatch.setattr(pr, "read_cards", lambda *a: [
+        dataclasses.replace(c, text="") for c in real(*a)])
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID)})
+    events, _ = await run_events(run_config(), GRID)
+    assert [v["title"] for v in events[0]["videos"]] == [
+        "Video 1", "Video 2", "Video 3"]

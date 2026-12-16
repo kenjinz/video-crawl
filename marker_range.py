@@ -298,7 +298,7 @@ class MarkerRangeDownloader:
                 groups.setdefault(card.page, []).append(card)
             for page, group in groups.items():
                 self._emit({"kind": "page", "page": page, "pages_total": None,
-                            "videos": [{"id": (c.page, c.position), "title": c.text}
+                            "videos": [{"id": (c.page, c.position), "title": c.text or f"Video {c.position}"}
                                        for c in group],
                             "watched": 0})
         for idx, card in enumerate(cards):

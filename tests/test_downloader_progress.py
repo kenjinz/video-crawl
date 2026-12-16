@@ -21,3 +21,20 @@ def test_with_callback_reports_whole_percent_changes_and_skips_percent_lines():
     assert seen == [1.2, 2.1, 50.0] and lines == []
     d._progress_hook({"status": "finished", "filename": "x/a.mp4"})
     assert lines == ["    Finished: a.mp4"]
+
+
+def test_percent_computed_from_byte_counts_when_available():
+    seen = []
+    d = YtDlpDownloader({}, lambda _m: None, on_percent=seen.append)
+    d._progress_hook({"status": "downloading", "downloaded_bytes": 250, "total_bytes": 1000})
+    d._progress_hook({"status": "downloading", "downloaded_bytes": 500,
+                      "total_bytes_estimate": 1000, "_percent_str": "garbage"})
+    assert seen == [25.0, 50.0]
+
+
+def test_unusable_percent_reports_nothing_and_does_not_raise():
+    lines, seen = [], []
+    d = YtDlpDownloader({}, lines.append, on_percent=seen.append)
+    d._progress_hook({"status": "downloading", "_percent_str": "Unknown%"})
+    d._progress_hook({"status": "downloading"})
+    assert seen == [] and lines == []
