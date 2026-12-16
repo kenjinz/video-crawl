@@ -68,7 +68,7 @@ class FakeResolver:
     fetched: list = []
     on_fetch = None
 
-    def __init__(self, session, config, log, names, downloader_cls=None):
+    def __init__(self, session, config, log, names, downloader_cls=None, **kwargs):
         pass
 
     async def fetch(self, card):

@@ -434,3 +434,24 @@ def test_marker_result_text_for_unreadable_site():
                "exact_match": True}
     assert L.marker_result_text(summary) == (
         "Could not understand this site. Nothing downloaded.")
+
+
+def test_sign_in_check_tooltip_names_origin():
+    assert L.sign_in_check_tooltip("https://a.example") == (
+        "Use saved sign-in for https://a.example")
+    assert L.sign_in_check_tooltip("") == "Use saved sign-in for this site"
+
+
+def test_saved_note_names_the_checkbox():
+    assert "Tick Saved sign-in" in L.sign_in_saved_text("https://a.example")
+
+
+def test_saved_note_makes_no_success_claim():
+    text = L.sign_in_saved_text("https://a.example")
+    assert "window closed" in text
+    assert "signed in" not in text
+
+
+def test_sign_in_window_open_text():
+    assert L.sign_in_window_open_text("https://a.example") == (
+        "Sign-in window open for https://a.example — close it when done.")

@@ -554,3 +554,28 @@ def test_signed_transport_scopes_cookie_to_exact_origin_only():
         origin.server_close()
         landing.shutdown()
         landing.server_close()
+
+
+async def test_on_percent_reaches_the_downloader():
+    seen = {}
+
+    class Sub(FakeDownloader):
+        def __init__(self, config, log=None, on_percent=None):
+            super().__init__(config, log)
+            seen["cb"] = on_percent
+
+    def cb(_pct):
+        pass
+
+    FakeDownloader.native, FakeDownloader.ok, FakeDownloader.calls = False, True, []
+    FakeDownloader.fail_urls = set()
+    resolver = VideoResolver(FakeSession(), {"download_dir": "D:/dl"}, lambda _m: None,
+                             NameAllocator(), downloader_cls=Sub, on_percent=cb)
+    outcome = await resolver.fetch(card())
+    assert outcome.ok
+    assert seen["cb"] is cb
+
+
+async def test_no_on_percent_keeps_two_arg_construction():
+    outcome = await _resolver(FakeSession()).fetch(card())
+    assert outcome.ok

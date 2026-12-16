@@ -110,15 +110,27 @@ class MarkerScanResult:
 class MarkerRangeDownloader:
     """Scan a listing newest-first; download up to (excluding) the first match."""
 
-    def __init__(self, config: dict, log_callback=None):
+    def __init__(self, config: dict, log_callback=None, on_progress=None):
         self.config = config
         self.log = log_callback or print
+        self.on_progress = on_progress
+        self._current_id = None
         self._stop_requested = False
         self._progress = {"scanned": 0, "queued": 0, "completed": 0, "failed": 0}
 
     def request_stop(self) -> None:
         """Signal the downloader to stop at the next safe point."""
         self._stop_requested = True
+
+    def _emit(self, event: dict) -> None:
+        if self.on_progress is not None:
+            self.on_progress(event)
+
+    def _video(self, card, state: str) -> None:
+        self._emit({"kind": "video", "id": (card.page, card.position), "state": state})
+
+    def _on_percent(self, pct: float) -> None:
+        self._emit({"kind": "percent", "id": self._current_id, "percent": pct})
 
     @property
     def progress(self) -> dict:
@@ -277,13 +289,28 @@ class MarkerRangeDownloader:
         return await self._download(cards, summary, session)
 
     async def _download(self, cards: List[Card], summary: dict, session) -> dict:
-        resolver = VideoResolver(session, self.config, self.log, NameAllocator())
+        extra = {"on_percent": self._on_percent} if self.on_progress else {}
+        resolver = VideoResolver(session, self.config, self.log, NameAllocator(), **extra)
         signed_job = bool(site_profile.runtime_origin(self.config))
-        for card in cards:
+        if self.on_progress:
+            groups: dict = {}
+            for card in cards:
+                groups.setdefault(card.page, []).append(card)
+            for page, group in groups.items():
+                self._emit({"kind": "page", "page": page, "pages_total": None,
+                            "videos": [{"id": (c.page, c.position), "title": c.text or f"Video {c.position}"}
+                                       for c in group],
+                            "watched": 0})
+        for idx, card in enumerate(cards):
             if self._stop_requested:
+                for rest in cards[idx:]:
+                    self._video(rest, "skipped")
                 break
             self.log(f"[dl] {card.position}. {card.text}")
+            self._current_id = (card.page, card.position)
+            self._video(card, "active")
             reason = ""
+            settled = False
             for attempt in range(1, _MAX_VIDEO_ATTEMPTS + 1):
                 if self._stop_requested:
                     break
@@ -310,6 +337,8 @@ class MarkerRangeDownloader:
                     summary["downloads"].append({"filename": outcome.filename,
                                                  "card_text": card.text})
                     self._progress["completed"] = summary["completed"]
+                    self._video(card, "done")
+                    settled = True
                     reason = ""
                     break
                 reason = outcome.reason if outcome is not None else "Download failed"
@@ -332,6 +361,10 @@ class MarkerRangeDownloader:
                              f"{card.text} — {reason} ({card.detail_url})")
                 summary["failed"] += 1
                 self._progress["failed"] = summary["failed"]
+                self._video(card, "failed")
+                settled = True
+            if not settled:  # stopped mid-retries: the card never finished
+                self._video(card, "skipped")
 
         if self._stop_requested:
             summary["reason"] = "stopped"

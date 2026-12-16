@@ -2,17 +2,18 @@
 
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtWidgets import (
-    QFormLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget,
+    QFormLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
     BodyLabel, CardWidget, CaptionLabel, CheckBox, EditableComboBox, FluentIcon,
-    IndeterminateProgressBar, LineEdit, MenuAnimationType, PrimaryPushButton,
-    PushButton, RoundMenu, SegmentedWidget, SpinBox, StrongBodyLabel, ToolButton,
-    TransparentToolButton, isDarkTheme,
+    HyperlinkButton, IndeterminateProgressBar, LineEdit, MenuAnimationType,
+    PrimaryPushButton, RoundMenu, SegmentedWidget, SpinBox,
+    StrongBodyLabel, ToolButton, TransparentToolButton, isDarkTheme,
 )
 
 import ui.logic as logic
 from ui import dialogs
+from ui.progress_view import ProgressView
 
 # URLs longer than this are elided in the dropdown row; the tooltip keeps
 # the full text.
@@ -173,23 +174,18 @@ class DownloadPage(QWidget):
 
         # Optional site sign-in: a manual, visible-login action beside the
         # URL. The checkbox enables reuse for this origin only.
-        self.use_sign_in_check = CheckBox(
-            logic.sign_in_row_text(""), self)
+        self.use_sign_in_check = CheckBox(logic.SIGN_IN_CHECK_TEXT, self)
         self.use_sign_in_check.setObjectName("useSignInCheck")
-        self.use_sign_in_check.setToolTip(
-            "Reuse the app's saved sign-in for this site's downloads.")
+        self.use_sign_in_check.setToolTip(logic.sign_in_check_tooltip(""))
 
-        self.sign_in_button = PushButton(FluentIcon.PEOPLE, "Sign in", self)
+        # A text link, not a URL: it has no target, so clicking only emits.
+        self.sign_in_button = HyperlinkButton("", logic.SIGN_IN_LINK_TEXT, self)
         self.sign_in_button.setObjectName("signInButton")
-        self.sign_in_button.setToolTip(
-            "Open the app's own browser window to sign in to this site.")
 
         self.sign_in_note = CaptionLabel("", self)
         self.sign_in_note.setObjectName("signInNote")
         self.sign_in_note.setWordWrap(True)
-        self.sign_in_hint = CaptionLabel(logic.SIGN_IN_HINT_TEXT, self)
-        self.sign_in_hint.setObjectName("signInHint")
-        self.sign_in_hint.setWordWrap(True)
+        self.sign_in_note.hide()
 
         self.save_to_edit = LineEdit(self)
         self.save_to_edit.setObjectName("saveToEdit")
@@ -253,12 +249,17 @@ class DownloadPage(QWidget):
         # Progress card
         self.status_label = BodyLabel(logic.STAGE_READY, self)
         self.status_label.setObjectName("statusLabel")
+        # The status line's text grows with the run's counts; it must never
+        # widen the window, so the layout ignores its text width.
+        self.status_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.action_button = PrimaryPushButton(
             FluentIcon.DOWNLOAD, "Download", self)
         self.action_button.setObjectName("actionButton")
         self.progress_bar = IndeterminateProgressBar(self, start=False)
         self.progress_bar.setObjectName("progressBar")
         self.progress_bar.hide()
+        self.progress_view = ProgressView(self)
         self.result_label = BodyLabel("", self)
         self.result_label.setObjectName("resultLabel")
         self.result_label.setWordWrap(True)
@@ -312,12 +313,11 @@ class DownloadPage(QWidget):
         sign_in_row.addWidget(self.use_sign_in_check)
         sign_in_row.addStretch(1)
         sign_in_row.addWidget(self.sign_in_button)
-        form.addRow(BodyLabel("Sign in", source), sign_in_row)
+        form.addRow("", sign_in_row)
         form.addRow(BodyLabel("Save to", source), self.save_to_edit)
         source_layout.addLayout(form)
         source_layout.addWidget(self.url_warning)
         source_layout.addWidget(self.sign_in_note)
-        source_layout.addWidget(self.sign_in_hint)
 
         # What to download
         what, what_layout = card("What to download")
@@ -357,15 +357,17 @@ class DownloadPage(QWidget):
         status_row.addWidget(self.action_button, 0, Qt.AlignmentFlag.AlignRight)
         progress_layout.addLayout(status_row)
         progress_layout.addWidget(self.progress_bar)
+        progress_layout.addWidget(self.progress_view, 1)
         progress_layout.addWidget(self.result_label)
 
+        # The Progress card takes the page's remaining height: many pages
+        # scroll inside its list instead of growing the window.
         page = QVBoxLayout(self)
         page.setContentsMargins(20, 14, 20, 14)
         page.setSpacing(12)
         page.addWidget(source)
         page.addWidget(what)
-        page.addWidget(progress)
-        page.addStretch(1)
+        page.addWidget(progress, 1)
         self._set_tab_order()
 
     def _set_tab_order(self) -> None:
@@ -465,7 +467,7 @@ class DownloadPage(QWidget):
         shows the origin the field holds now.
         """
         self._sign_in_available = url_valid
-        self.use_sign_in_check.setText(logic.sign_in_row_text(origin))
+        self.use_sign_in_check.setToolTip(logic.sign_in_check_tooltip(origin))
         # A programmatic tick must not read as the user choosing reuse.
         self.use_sign_in_check.blockSignals(True)
         try:
@@ -480,9 +482,7 @@ class DownloadPage(QWidget):
     def set_sign_in_note(self, text: str) -> None:
         """An outcome or guidance line under the Sign in row."""
         self.sign_in_note.setText(text)
-
-    def sign_in_note(self) -> str:
-        return self.sign_in_note.text()
+        self.sign_in_note.setVisible(bool(text))
 
     def set_sign_in_busy(self, busy: bool) -> None:
         """While a sign-in window is open, both actions stay disabled."""
@@ -627,11 +627,15 @@ class DownloadPage(QWidget):
             self.action_button.setIcon(FluentIcon.DOWNLOAD)
             self.action_button.setText("Download")
             self.action_button.setEnabled(True)
-            self.progress_bar.hide()
-            self.progress_bar.stop()
+            self.hide_busy_bar()
         # A run and a sign-in window never overlap: while a run is live,
         # the Sign in button stays out of reach.
         self._apply_sign_in_availability()
+
+    def hide_busy_bar(self) -> None:
+        """Hide and stop the indeterminate bar (the list now shows progress)."""
+        self.progress_bar.hide()
+        self.progress_bar.stop()
 
     def set_stop_pending(self) -> None:
         """Stop was pressed; the button waits for the run to end."""

@@ -171,10 +171,14 @@ class YtDlpDownloader:
     captured headers/cookies.
     """
 
-    def __init__(self, config: dict, log_callback=None):
+    def __init__(self, config: dict, log_callback=None, on_percent=None):
         self.config = config
         self.log = log_callback or print
+        # Optional callable(float): whole-percent progress from yt-dlp. When
+        # set it replaces the 10 % log lines.
+        self.on_percent = on_percent
         self._last_logged_pct = -1
+        self._last_reported_pct = -1
         # Final path of the last downloaded file (after merging), or "".
         self.last_filepath = ""
         # True after a failed download whose yt-dlp error says the video
@@ -312,27 +316,47 @@ class YtDlpDownloader:
     def _post_hook(self, filepath: str) -> None:
         self.last_filepath = filepath or ""
 
+    @staticmethod
+    def _percent_of(d: dict) -> Optional[float]:
+        """Percent from the byte counts; else yt-dlp's private text; else None."""
+        try:
+            done = d.get("downloaded_bytes")
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            if done is not None and total:
+                return float(done) / float(total) * 100
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
+        try:
+            return float(str(d.get("_percent_str", "")).strip().rstrip("%"))
+        except ValueError:
+            return None
+
     def _progress_hook(self, d: dict) -> None:
         """yt-dlp progress hook — logs at 10 % intervals."""
         status = d.get("status", "")
         if status == "downloading":
-            pct_str = d.get("_percent_str", "?%").strip()
             speed = d.get("_speed_str", "?").strip()
-            try:
-                pct = float(pct_str.rstrip("%"))
-                bucket = int(pct // 10) * 10
-                if bucket > self._last_logged_pct:
-                    self._last_logged_pct = bucket
-                    self.log(f"    {pct_str} at {speed}")
-            except Exception:
-                pass
+            pct = self._percent_of(d)
+            if pct is None:
+                return
+            if self.on_percent is not None:
+                if int(pct) != self._last_reported_pct:
+                    self._last_reported_pct = int(pct)
+                    self.on_percent(pct)
+                return
+            bucket = int(pct // 10) * 10
+            if bucket > self._last_logged_pct:
+                self._last_logged_pct = bucket
+                self.log(f"    {d.get('_percent_str', f'{pct:.1f}%').strip()} at {speed}")
         elif status == "finished":
             filename = os.path.basename(d.get("filename", "?"))
             self.log(f"    Finished: {filename}")
             self._last_logged_pct = -1
+            self._last_reported_pct = -1
         elif status == "error":
             self.log("    yt-dlp reported an error during download")
             self._last_logged_pct = -1
+            self._last_reported_pct = -1
 
     def _build_opts(
         self,

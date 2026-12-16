@@ -374,3 +374,105 @@ async def test_generic_resolver_error_is_still_a_per_video_failure():
     assert not results.get("signin_required")
     assert len(results["failed"]) == 3
     assert results["pages_processed"] == 1
+
+
+# --- progress events ---------------------------------------------------------
+
+async def run_events(cfg, url, logs=None, stop_on_fetch=False):
+    events = []
+    log = (logs.append if logs is not None else (lambda _m: None))
+    runner = PageRangeRun(cfg, log, session_cls=FakeSession, resolver_cls=FakeResolver,
+                          on_progress=events.append)
+    if stop_on_fetch:
+        FakeResolver.on_fetch = lambda card: runner.request_stop()
+    return events, await runner.run(url)
+
+
+def _video_states(events):
+    return [(e["id"], e["state"]) for e in events if e["kind"] == "video"]
+
+
+async def test_page_range_emits_page_then_active_done_per_card():
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID)})
+    events, _ = await run_events(run_config(1, 1), GRID)
+    assert events[0]["kind"] == "page"
+    assert events[0]["pages_total"] == 1 and events[0]["page"] == 1
+    ids = [v["id"] for v in events[0]["videos"]]
+    assert ids == [(1, 1), (1, 2), (1, 3)]
+    assert events[0]["videos"][0]["title"] == "Blue Hour: A Walk"
+    assert _video_states(events) == [
+        ((1, 1), "active"), ((1, 1), "done"), ((1, 2), "active"), ((1, 2), "done"),
+        ((1, 3), "active"), ((1, 3), "done")]
+
+
+async def test_page_range_failed_card_emits_failed():
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID)})
+    FakeResolver.reset(fail={urljoin(GRID, "/watch/tin-roof")})
+    events, _ = await run_events(run_config(), GRID)
+    assert _video_states(events)[2:4] == [((1, 2), "active"), ((1, 2), "failed")]
+
+
+async def test_page_range_stop_emits_skipped_for_rest():
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID)})
+    events, _ = await run_events(run_config(), GRID, stop_on_fetch=True)
+    assert _video_states(events) == [
+        ((1, 1), "active"), ((1, 1), "done"), ((1, 2), "skipped"), ((1, 3), "skipped")]
+
+
+async def test_page_range_watched_count_in_page_event():
+    first = _watch_grid_cards(fixture_page("grid/list.html", GRID), "tin-roof")
+    FakeSession.reset({GRID: first})
+    events, _ = await run_events(run_config(), GRID)
+    assert events[0]["watched"] == 1
+    assert [v["title"] for v in events[0]["videos"]] == ["Blue Hour: A Walk", "Late Tram"]
+
+
+async def test_page_range_without_callback_logs_waiting_line():
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID)})
+    cfg = run_config()
+    cfg["timeout_between_videos"] = 1
+    logs = []
+    await run(cfg, GRID, logs)
+    assert any("Waiting" in line for line in logs)
+
+
+async def test_page_range_with_callback_omits_waiting_line():
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID)})
+    cfg = run_config()
+    cfg["timeout_between_videos"] = 1
+    logs = []
+    await run_events(cfg, GRID, logs)
+    assert not any("Waiting" in line for line in logs)
+
+
+async def test_signed_run_events_carry_no_urls():
+    from engine import site_profile
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID)})
+    cfg = run_config()
+    cfg[site_profile.RUNTIME_ORIGIN_KEY] = "http://127.0.0.1:8000"
+    events, _ = await run_events(cfg, GRID)
+    assert events and "http" not in repr(events)
+
+
+async def test_page_range_all_watched_page_emits_empty_page_event():
+    first = _watch_grid_cards(fixture_page("grid/list.html", GRID),
+                             "blue-hour", "tin-roof", "late-tram")
+    FakeSession.reset({GRID: first})
+    events, _ = await run_events(run_config(), GRID)
+    pages = [e for e in events if e["kind"] == "page"]
+    assert len(pages) == 1
+    assert pages[0]["page"] == 1 and pages[0]["videos"] == []
+    assert pages[0]["watched"] == 3
+    assert _video_states(events) == []
+
+
+async def test_page_range_blank_card_text_falls_back_to_video_position(monkeypatch):
+    import dataclasses
+    import engine.page_range as pr
+    real = pr.read_cards
+    monkeypatch.setattr(pr, "read_cards", lambda *a: [
+        dataclasses.replace(c, text="") for c in real(*a)])
+    FakeSession.reset({GRID: fixture_page("grid/list.html", GRID)})
+    events, _ = await run_events(run_config(), GRID)
+    assert [v["title"] for v in events[0]["videos"]] == [
+        "Video 1", "Video 2", "Video 3"]

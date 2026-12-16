@@ -192,7 +192,7 @@ class _Resolver:
     fetched: list = []
     on_fetch = None
 
-    def __init__(self, session, config, log, names, downloader_cls=None):
+    def __init__(self, session, config, log, names, downloader_cls=None, **kwargs):
         pass
 
     async def fetch(self, card):
@@ -654,3 +654,84 @@ async def test_signed_download_failure_redacts_detail_url():
         summary = await dl.run(_LISTING, "bravo")
     assert summary["failed"] == 1
     assert not any(_vid("a") in line for line in logs)
+
+
+def _dl_events(cfg=None):
+    events = []
+    dl = MarkerRangeDownloader(cfg or _CFG, log_callback=lambda *a, **k: None,
+                               on_progress=events.append)
+    return dl, events
+
+
+def _states(events):
+    return [(e["id"], e["state"]) for e in events if e["kind"] == "video"]
+
+
+async def test_marker_emits_page_groups_from_card_pages():
+    dl, events = _dl_events()
+    render = _pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")], [("c", "[Z] Charlie"),
+                                                                ("d", "[W] Delta")])
+    with _engine(render):
+        await dl.run(_LISTING, "delta")
+    pages = [e for e in events if e["kind"] == "page"]
+    assert [e["page"] for e in pages] == [1, 2]
+    assert all(e["pages_total"] is None and e["watched"] == 0 for e in pages)
+    assert [v["id"] for v in pages[0]["videos"]] == [(1, 1), (1, 2)]
+    assert [v["id"] for v in pages[1]["videos"]] == [(2, 1)]
+
+
+async def test_marker_retry_emits_one_active_and_final_state():
+    _Resolver.plan = {_vid("a"): [Outcome(False, "", "Download failed")] * 2}
+    dl, events = _dl_events()
+    with _engine(_pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")])):
+        await dl.run(_LISTING, "bravo")
+    assert len(_Resolver.fetched) == 3
+    assert _states(events) == [((1, 1), "active"), ((1, 1), "done")]
+
+
+async def test_marker_exhausted_retries_emit_failed_once():
+    _Resolver.plan = {_vid("a"): [Outcome(False, "", "Download failed")] * 6}
+    dl, events = _dl_events()
+    with _engine(_pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")])):
+        await dl.run(_LISTING, "bravo")
+    assert _states(events) == [((1, 1), "active"), ((1, 1), "failed")]
+
+
+async def test_marker_stop_emits_skipped_for_rest():
+    dl, events = _dl_events()
+    _Resolver.on_fetch = lambda card: dl.request_stop()
+    _Resolver.plan = {_vid("a"): [Outcome(False, "", "Download failed")] * 6}
+    with _engine(_pages([("a", "[X] Alpha"), ("b", "[Y] Bravo"), ("c", "[Z] Charlie")])):
+        await dl.run(_LISTING, "charlie")
+    assert _states(events) == [
+        ((1, 1), "active"), ((1, 1), "skipped"), ((1, 2), "skipped")]
+
+
+async def test_marker_percent_callback_only_when_progress_set():
+    seen = []
+
+    class _Capturing(_Resolver):
+        def __init__(self, *a, **kw):
+            seen.append(kw)
+
+    dl, events = _dl_events()
+    with mock.patch("marker_range.EngineSession", _session(_pages([("a", "[X] A"), ("b", "[Y] B")]))), \
+            mock.patch("marker_range.VideoResolver", _Capturing):
+        await dl.run(_LISTING, "b")
+        await _dl().run(_LISTING, "b")
+    assert "on_percent" in seen[0] and "on_percent" not in seen[1]
+    seen[0]["on_percent"](42.0)
+    assert events[-1] == {"kind": "percent", "id": (1, 1), "percent": 42.0}
+
+
+async def test_marker_blank_card_text_falls_back_to_video_position(monkeypatch):
+    import dataclasses
+    real = marker_range.read_cards
+    monkeypatch.setattr(marker_range, "read_cards", lambda *a: [
+        dataclasses.replace(c, text="" if "Alpha" in c.text else c.text)
+        for c in real(*a)])
+    dl, events = _dl_events()
+    with _engine(_pages([("a", "[X] Alpha"), ("b", "[Y] Bravo")])):
+        await dl.run(_LISTING, "bravo")
+    page = next(e for e in events if e["kind"] == "page")
+    assert [v["title"] for v in page["videos"]] == ["Video 1"]
