@@ -1206,3 +1206,55 @@ def test_long_titles_and_many_pages_keep_minimum_size(window, qtbot):
     assert page.layout().minimumSize() == layout_minimum
     row = page.progress_view.row_widget((30, 0))
     assert row.title_label.toolTip() == "x" * 200 + " 30.0"
+
+
+def test_active_row_scrolls_into_view(window, qtbot):
+    page = window.download_page
+    view = page.progress_view
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(run_id, _page_event(1, 30))
+    qtbot.wait(50)
+    bar = view.scroll.verticalScrollBar()
+    assert bar.maximum() > 0
+    assert bar.value() == 0
+
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 29), "state": "active"})
+    qtbot.wait(50)
+
+    assert bar.value() > 0
+    row = view.row_widget((1, 29))
+    viewport = view.scroll.viewport()
+    top = row.mapTo(viewport, row.rect().topLeft()).y()
+    bottom = row.mapTo(viewport, row.rect().bottomLeft()).y()
+    assert 0 <= top and bottom <= viewport.height()
+
+
+def test_title_mode_progress_status(window):
+    page = window.download_page
+    page.set_url_text(URL)
+    page.title_edit.setText("Episode")
+    assert window.start_run() is True
+    run_id = window.current_run.run_id
+
+    window.bridge.progress.emit(
+        run_id, _page_event(1, 2, pages_total=None))
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 0), "state": "done"})
+
+    assert page.status() == "1 of 2 downloaded"
+    assert not page.progress_bar.isVisible()
+
+
+def test_progress_after_stop_request_keeps_stop_text(window):
+    page = window.download_page
+    run_id = _start_range_run(window)
+    window.bridge.progress.emit(run_id, _page_event(1, 2))
+
+    window.worker.request_stop.return_value = True
+    window.stop_run()
+    assert page.status() == L.STOP_REQUESTED
+
+    window.bridge.progress.emit(
+        run_id, {"kind": "video", "id": (1, 0), "state": "done"})
+    assert page.status() == L.STOP_REQUESTED

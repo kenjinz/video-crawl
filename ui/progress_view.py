@@ -6,7 +6,7 @@ title, and for the active video a determinate bar and percent). All state
 lives in the model; this widget only mirrors it.
 """
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel, CaptionLabel, FluentIcon, IconWidget, ProgressBar, ScrollArea,
@@ -218,6 +218,8 @@ class ProgressView(QWidget):
             self._list.insertWidget(self._list.count() - 1, widget)
             self._groups[page] = widget
         self._render(group)
+        if event.get("kind") == "video" and event.get("state") == ACTIVE:
+            self._scroll_to(event.get("id"))
 
     def finish(self) -> None:
         """The run ended: unfinished rows become stopped; keep the list."""
@@ -242,6 +244,18 @@ class ProgressView(QWidget):
         return None
 
     # --- internals ---------------------------------------------------------
+
+    def _scroll_to(self, id) -> None:
+        """Bring a row into view once the layout has placed it (next turn
+        of the event loop, after an expand or a new group)."""
+        key = tuple(id)
+
+        def scroll() -> None:
+            row = self.row_widget(key)  # None if a reset removed it
+            if row is not None and row.isVisible():
+                self.scroll.ensureWidgetVisible(row, 0, 0)
+
+        QTimer.singleShot(0, self, scroll)
 
     def _group(self, page: int) -> PageGroup | None:
         for group in self.model.groups:
