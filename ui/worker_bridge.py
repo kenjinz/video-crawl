@@ -39,6 +39,7 @@ class WorkerBridge(QObject):
     download_result = Signal(int, object)     # run_id, orchestrator results dict
     marker_result = Signal(int, str, object)  # run_id, url, marker summary dict
     finished = Signal(int)                    # run_id; always emitted, even on error
+    progress = Signal(int, object)            # run_id, progress event dict
     signin_result = Signal(int, bool)         # run_id, completed normally
 
 
@@ -138,13 +139,17 @@ class DownloadWorker:
             self._running = False
             self.bridge.finished.emit(run_id)
 
+    def _progress_cb(self, run_id: int):
+        return lambda event: self.bridge.progress.emit(run_id, event)
+
     async def _async_page_range(self, run_id: int, url: str,
                                 config: dict) -> None:
         """The Page range flow on the headless engine; no window is opened."""
         self._log(logic.STAGE_OPENING_BROWSER)
         try:
             with self._lock:
-                self._page_range = PageRangeRun(config, self._log)
+                self._page_range = PageRangeRun(
+                    config, self._log, on_progress=self._progress_cb(run_id))
                 page_range = self._page_range
             self.bridge.stage.emit(run_id, logic.STAGE_WORKING_ON_PAGE)
             results = await page_range.run(url)
@@ -176,7 +181,8 @@ class DownloadWorker:
         """The Download up to title flow on the headless engine."""
         self.bridge.stage.emit(run_id, logic.STAGE_SEARCHING_TITLE)
         with self._lock:
-            self._marker_dl = MarkerRangeDownloader(config, self._log)
+            self._marker_dl = MarkerRangeDownloader(
+                config, self._log, on_progress=self._progress_cb(run_id))
             marker_dl = self._marker_dl
         try:
             summary = await marker_dl.run(url, title, exact=exact)

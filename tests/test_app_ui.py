@@ -919,7 +919,7 @@ def test_real_worker_delivers_to_mainwindow_on_gui_thread(
             super().log(message)
 
     class FakeMarker:
-        def __init__(self, config, log):
+        def __init__(self, config, log, on_progress=None):
             self._log = log
 
         async def run(self, url, title, exact=True):

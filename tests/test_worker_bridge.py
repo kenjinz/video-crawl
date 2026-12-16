@@ -67,14 +67,17 @@ def bridge_recorder(qapp):
 
 
 class FakePageRange:
-    def __init__(self, config, log):
+    def __init__(self, config, log, on_progress=None):
         self._log = log
+        self._on_progress = on_progress
 
     def request_stop(self):
         pass
 
     async def run(self, url):
         await asyncio.sleep(0.05)
+        if self._on_progress:
+            self._on_progress({"kind": "page", "page": 1})
         self._log("working on the page")
         return {"page_url": url, "downloaded": ["a"], "failed": [], "skipped": [],
                 "videos_found": 1, "pages_processed": 1,
@@ -84,11 +87,14 @@ class FakePageRange:
 class FakeMarker:
     exact_calls = []
 
-    def __init__(self, config, log):
+    def __init__(self, config, log, on_progress=None):
         self._log = log
+        self._on_progress = on_progress
 
     async def run(self, url, title, exact=True):
         FakeMarker.exact_calls.append(exact)
+        if self._on_progress:
+            self._on_progress({"kind": "page", "page": 1})
         await asyncio.sleep(0.05)
         return {"matched": True, "reason": "matched", "completed": 1,
                 "failed": 0, "skipped": 0, "total": 1, "failures": [],
@@ -138,6 +144,38 @@ def test_ac23_marker_delivers_on_gui_thread(qtbot, bridge_recorder, monkeypatch)
     assert recorder.marker_results[0][3]["matched"] is True
 
 
+def _progress_events(bridge):
+    events = []
+    bridge.progress.connect(lambda rid, ev: events.append((rid, ev)))
+    return events
+
+
+def test_page_range_progress_reaches_bridge_with_run_id(
+        qtbot, bridge_recorder, monkeypatch):
+    bridge, _ = bridge_recorder
+    events = _progress_events(bridge)
+    monkeypatch.setattr(wb, "PageRangeRun", FakePageRange)
+    worker = wb.DownloadWorker(bridge)
+
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        worker.start_page_range(7, URL, {})
+
+    assert events == [(7, {"kind": "page", "page": 1})]
+
+
+def test_marker_progress_reaches_bridge_with_run_id(
+        qtbot, bridge_recorder, monkeypatch):
+    bridge, _ = bridge_recorder
+    events = _progress_events(bridge)
+    monkeypatch.setattr(wb, "MarkerRangeDownloader", FakeMarker)
+    worker = wb.DownloadWorker(bridge)
+
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        worker.start_marker(9, URL, "Episode", {})
+
+    assert events == [(9, {"kind": "page", "page": 1})]
+
+
 @pytest.mark.parametrize("exact", [True, False])
 def test_marker_run_passes_exact_flag(qtbot, bridge_recorder, monkeypatch, exact):
     bridge, _recorder = bridge_recorder
@@ -156,7 +194,7 @@ def test_ac23_exception_logs_error_and_still_finishes(
     bridge, recorder = bridge_recorder
 
     class BoomMarker:
-        def __init__(self, config, log):
+        def __init__(self, config, log, on_progress=None):
             self._log = log
 
         async def run(self, url, title, exact=True):
@@ -194,7 +232,7 @@ def test_ac24_request_stop_true_while_backend_exists(qtbot, monkeypatch):
     instances = []
 
     class HeldMarker:
-        def __init__(self, config, log):
+        def __init__(self, config, log, on_progress=None):
             self.stopped = 0
             instances.append(self)
 
@@ -230,7 +268,7 @@ def test_ac24_request_stop_reaches_page_range_backend(qtbot, monkeypatch):
     ready, release, instances = threading.Event(), threading.Event(), []
 
     class HeldRange(FakePageRange):
-        def __init__(self, config, log):
+        def __init__(self, config, log, on_progress=None):
             super().__init__(config, log)
             self.stopped = 0
             instances.append(self)
@@ -305,7 +343,7 @@ def test_page_range_constructor_error_finishes(qtbot, monkeypatch):
     worker = wb.DownloadWorker(bridge)
 
     class BoomRange:
-        def __init__(self, config, log):
+        def __init__(self, config, log, on_progress=None):
             raise RuntimeError("ctor boom")
 
     monkeypatch.setattr(wb, "PageRangeRun", BoomRange)
