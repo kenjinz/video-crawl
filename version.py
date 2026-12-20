@@ -6,4 +6,4 @@ PyInstaller spec to stamp the Windows exe version resource, and by
 `app.py --version`.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"

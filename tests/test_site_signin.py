@@ -12,6 +12,7 @@ import asyncio
 import http.server
 import threading
 from pathlib import Path
+from urllib.parse import urlunsplit
 
 import pytest
 
@@ -589,3 +590,176 @@ async def test_different_origin_run_does_not_see_dedicated_cookie(
     async with EngineSession(other, lambda _m: None) as session:
         listing = await session.render(origin + "/listing")
         assert not listing.success
+
+
+@pytest.fixture
+def probe_navigation_server(auth_server):
+    """Serve only synthetic HTTP and script navigations on loopback."""
+    visits = []
+    listing = _AuthHandler._LISTING_AUTHED.replace(
+        b"</body>", b"<a href='/logout'>Log out</a></body>")
+    collapsed_listing = _AuthHandler._LISTING_AUTHED.replace(
+        b"</body>",
+        b"<button type='button' aria-expanded='false' aria-controls='account-panel'>"
+        b"My account</button><div id='account-panel' hidden>"
+        b"<a href='/logout'>Log out</a></div></body>")
+
+    class Handler(_AuthHandler):
+        def do_GET(self):
+            visits.append(self.path)
+            if self.path == "/probe-delayed":
+                origin_body = listing.replace(
+                    b"</head>",
+                    b"<script>setTimeout(() => location.replace('/probe-forbidden'),"
+                    b" 700);</script></head>")
+                self._send(200, origin_body)
+            elif self.path == "/probe-forbidden":
+                self._send(403, listing)
+            elif self.path == "/probe-redirect-login":
+                self._send(302, b"", [("Location", "/probe-unauthorized")])
+            elif self.path == "/probe-unauthorized":
+                self._send(401, b"<html><body>Sign in required</body></html>")
+            elif self.path == "/probe-redirect-listing":
+                self._send(302, b"", [("Location", "/probe-valid-listing")])
+            elif self.path == "/probe-valid-listing":
+                self._send(200, listing)
+            elif self.path == "/probe-new-listing":
+                self._send(200, listing.replace(b"protected-listing", b"replacement-listing"))
+            elif self.path == "/probe-collapsed-listing":
+                self._send(200, collapsed_listing)
+            elif self.path == "/probe-fresh-signin":
+                if visits.count(self.path) == 1:
+                    self._send(401, b"<html><body><form><input type='password'>"
+                                    b"</form>Sign in required</body></html>")
+                else:
+                    self._send(200, collapsed_listing)
+            elif self.path == "/probe-reload-collapsed":
+                body = collapsed_listing
+                if visits.count(self.path) > 1:
+                    body = body.replace(b"protected-listing", b"replacement-listing")
+                self._send(200, body)
+            elif self.path == "/probe-foreign-401":
+                self._send(302, b"", [("Location", auth_server + "/detail")])
+            else:
+                self._send(404, b"Not found")
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield urlunsplit(("http", f"127.0.0.1:{server.server_port}", "", "", "")), visits
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("start_path", "final_path", "expected"), [
+    ("/probe-delayed", "/probe-forbidden", "unverified"),
+    ("/probe-redirect-login", "/probe-unauthorized", "signed_out"),
+    ("/probe-redirect-listing", "/probe-valid-listing", "signed_in"),
+    ("/probe-collapsed-listing", "/probe-collapsed-listing", "signed_in"),
+], ids=["delayed-js-403", "redirect-401", "redirect-valid-listing", "collapsed-account"])
+async def test_probe_classifies_final_document_response(
+        probe_navigation_server, app_data_root, start_path, final_path, expected):
+    from engine.session import EngineSession
+
+    origin, visits = probe_navigation_server
+    url = origin + start_path
+    async with EngineSession(_signed_config(origin), url=url) as engine:
+        result = await engine.probe_signin(url)
+
+    assert start_path in visits
+    assert final_path in visits
+    assert "/logout" not in visits
+    assert result.status == expected
+    if expected == sp.SIGNED_IN:
+        assert result.page.url == origin + final_path
+        assert result.page.status_code == 200
+        assert "protected-listing" in result.page.raw_html
+    else:
+        assert result.page is None
+
+
+@pytest.mark.integration
+async def test_probe_rechecks_same_listing_after_fresh_signin(
+        probe_navigation_server, app_data_root):
+    from engine.session import EngineSession
+
+    origin, visits = probe_navigation_server
+    path = "/probe-fresh-signin"
+    url = origin + path
+    async with EngineSession(_signed_config(origin), url=url) as engine:
+        before = await engine.probe_signin(url)
+        assert before.status == sp.SIGNED_OUT
+        assert before.page is None
+
+        after = await engine.probe_signin(url)
+
+    assert visits.count(path) == 2
+    assert "/logout" not in visits
+    assert after.status == sp.SIGNED_IN
+    assert after.page.url == url
+    assert after.page.status_code == 200
+    assert "protected-listing" in after.page.raw_html
+    assert "account-panel" in after.page.raw_html
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("initial_path", "replacement_path"), [
+    ("/probe-valid-listing", "/probe-new-listing"),
+    ("/probe-reload-collapsed", "/probe-reload-collapsed"),
+], ids=["different-url", "same-url-collapsed-account"])
+async def test_probe_does_not_borrow_html_captured_before_late_navigation(
+        probe_navigation_server, app_data_root, monkeypatch, initial_path, replacement_path):
+    from engine.session import EngineSession
+
+    origin, visits = probe_navigation_server
+    initial_url = origin + initial_path
+    replacement_url = origin + replacement_path
+    captured = []
+    async with EngineSession(_signed_config(origin), url=initial_url) as engine:
+        arun = engine._crawler.arun
+
+        async def navigate_after_capture(*args, **kwargs):
+            result = await arun(*args, **kwargs)
+            captured.append(result.html)
+            # Commit the replacement after crawl4ai captured the old document,
+            # before EngineSession evaluates the live document.
+            response = await engine._probe_page.goto(replacement_url)
+            captured.append(response.status)
+            return result
+
+        monkeypatch.setattr(engine._crawler, "arun", navigate_after_capture)
+        result = await engine.probe_signin(initial_url)
+
+    assert len(captured) == 2
+    assert "protected-listing" in captured[0]
+    assert "replacement-listing" not in captured[0]
+    assert captured[1] == 200
+    assert replacement_path in visits
+    if initial_path == replacement_path:
+        assert visits.count(replacement_path) == 2
+    assert "/logout" not in visits
+    assert result.status in (sp.UNVERIFIED, sp.SIGNED_IN)
+    if result.status == sp.SIGNED_IN:
+        assert result.page.url == replacement_url
+        assert "replacement-listing" in result.page.raw_html
+        assert "protected-listing" not in result.page.raw_html
+    else:
+        assert result.page is None
+
+
+@pytest.mark.integration
+async def test_probe_treats_other_loopback_origin_401_as_unverified(
+        probe_navigation_server, app_data_root):
+    from engine.session import EngineSession
+
+    origin, visits = probe_navigation_server
+    url = origin + "/probe-foreign-401"
+    async with EngineSession(_signed_config(origin), url=url) as engine:
+        result = await engine.probe_signin(url)
+
+    assert "/probe-foreign-401" in visits
+    assert result.status == sp.UNVERIFIED
+    assert result.page is None
