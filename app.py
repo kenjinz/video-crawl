@@ -103,6 +103,11 @@ class MainWindow(FluentWindow):
         self._signin_run_id: int | None = None
         self._signin_origin = ""
         self._signin_closing = False
+        self._signin_prompt_dialog = None
+        self._signin_prompt_run_id: int | None = None
+        self._signin_prompt_seen_run_id: int | None = None
+        self._run_opted_in = False
+        self._run_closing = False
 
         super().__init__()
 
@@ -149,6 +154,7 @@ class MainWindow(FluentWindow):
         self.bridge.marker_result.connect(self._on_marker_result)
         self.bridge.finished.connect(self._on_finished)
         self.bridge.signin_result.connect(self._on_signin_result)
+        self.bridge.signin_prompt.connect(self._on_signin_prompt)
 
     def _apply_initial_state(self) -> None:
         page = self.download_page
@@ -281,8 +287,11 @@ class MainWindow(FluentWindow):
         # dedicated profile overrides the legacy shared dir for this run
         # alone. Public runs keep every existing default.
         run_origin = _origin_of(url)
-        if run_origin and page.use_sign_in_checked():
+        opted_in = bool(run_origin and page.use_sign_in_checked())
+        if opted_in:
             run_config[site_profile.RUNTIME_ORIGIN_KEY] = run_origin
+        self._run_opted_in = opted_in
+        self._run_closing = False
         if self.current_run.kind == logic.MODE_TITLE:
             self.worker.start_marker(
                 run_id, url, title, run_config, exact=page.exact_title())
@@ -295,6 +304,9 @@ class MainWindow(FluentWindow):
         run = self.current_run
         if run is None:
             return
+        # A pending sign-in question settles as Cancel; Stop never authorizes
+        # a guest run. The worker's reserved cancel event wakes its waiter.
+        self._dismiss_signin_prompt()
         # Stop reaches a worker only once one exists; during browser launch
         # there is none, and the request is not forwarded.
         sent = self.worker.request_stop()
@@ -385,6 +397,11 @@ class MainWindow(FluentWindow):
         if run is None or run.run_id != run_id:
             return
         run.has_result = True
+        # Cancelled at the sign-in gate: neutral copy, no candidate, no
+        # download record and no checkpoint mutation.
+        if logic.download_result_text(results, run) == logic.SIGNIN_CANCELLED_TEXT:
+            self.download_page.set_result(logic.SIGNIN_CANCELLED_TEXT)
+            return
         self.record_downloads(results.get("page_url", ""), results.get("downloads"))
         if results.get("checkpoint_candidate"):
             self.save_checkpoint(results.get("page_url", ""),
@@ -397,6 +414,11 @@ class MainWindow(FluentWindow):
         if run is None or run.run_id != run_id:
             return
         run.has_result = True
+        # Guard before records/checkpoints: even a malformed cancelled
+        # payload can never offer a candidate or warning.
+        if logic.marker_result_text(summary) == logic.SIGNIN_CANCELLED_TEXT:
+            self.download_page.set_result(logic.SIGNIN_CANCELLED_TEXT)
+            return
         self.record_downloads(url, summary.get("downloads"))
         saved = self.persist_marker_checkpoint(url, summary)
         self.download_page.set_result(logic.marker_result_text(summary))
@@ -405,6 +427,73 @@ class MainWindow(FluentWindow):
         if message is not None:
             dialogs.show_warning_box(
                 self, "Video downloads failed", message)
+
+    def _dismiss_signin_prompt(self) -> None:
+        """Close and dispose the one tracked question without answering Continue."""
+        dialog, self._signin_prompt_dialog = self._signin_prompt_dialog, None
+        self._signin_prompt_run_id = None
+        if dialog is not None:
+            try:
+                dialog.close()
+            except RuntimeError:
+                pass
+            try:
+                dialog.setParent(None)
+            except RuntimeError:
+                pass
+            try:
+                dialog.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _answer_signin_prompt(self, run_id: int, continue_guest: bool) -> bool:
+        """Accept one GUI answer for the live, non-stopped pending prompt."""
+        run = self.current_run
+        if run is None or run.run_id != run_id:
+            return False
+        if self._signin_prompt_run_id != run_id:
+            return False
+        can_continue = (continue_guest is True and run.stop != "requested"
+                        and not self._run_closing and not self._signin_closing)
+        self._dismiss_signin_prompt()
+        try:
+            return bool(self.worker.answer_signin_prompt(
+                run_id, bool(can_continue)))
+        except Exception:  # noqa: BLE001 - a failed answer cancels safely
+            return False
+
+    def _on_signin_prompt(self, run_id: int, status: str) -> None:
+        """Open one nonblocking saved-sign-in question for the live run."""
+        run = self.current_run
+        if run is None or run.run_id != run_id:
+            return
+        if run.stop == "requested" or self._run_closing or self._signin_closing:
+            return
+        if (self._signin_prompt_dialog is not None
+                or self._signin_prompt_run_id is not None
+                or self._signin_prompt_seen_run_id == run_id):
+            return
+        self._signin_prompt_seen_run_id = run_id
+        self._signin_prompt_run_id = run_id
+
+        def _on_answer(continue_guest):
+            self._answer_signin_prompt(run_id, continue_guest)
+
+        try:
+            dialog = dialogs.ask_continue_without_signin(
+                self, status, _on_answer)
+        except Exception:  # noqa: BLE001 - dialog failure settles as Cancel
+            dialog = None
+        if dialog is None:
+            # Settle the worker as Cancel if the question could not open.
+            if self._signin_prompt_run_id == run_id:
+                self._signin_prompt_run_id = None
+                try:
+                    self.worker.answer_signin_prompt(run_id, False)
+                except Exception:  # noqa: BLE001
+                    pass
+            return
+        self._signin_prompt_dialog = dialog
 
     def _on_finished(self, run_id: int) -> None:
         """Settle the page when a worker thread is done, either kind."""
@@ -421,13 +510,21 @@ class MainWindow(FluentWindow):
         run = self.current_run
         if run is None or run.run_id != run_id:
             return
+        if self._signin_prompt_run_id == run_id:
+            self._dismiss_signin_prompt()
+        if self._signin_prompt_seen_run_id == run_id:
+            self._signin_prompt_seen_run_id = None
         if not run.has_result:
             self.download_page.set_result(logic.NO_RESULT_TEXT)
         self.download_page.progress_view.finish()
         self.download_page.set_status(logic.STAGE_READY)
         self.download_page.set_running(False)
         self.current_run = None
+        self._run_opted_in = False
         self._refresh_sign_in()
+        if self._run_closing:
+            self._run_closing = False
+            self.close()  # deferred exit after the opted-in run fully settled
 
     # --- optional site sign-in --------------------------------------------------
 
@@ -572,6 +669,15 @@ class MainWindow(FluentWindow):
             event.ignore()
             return
         if self.current_run is not None:
+            self._dismiss_signin_prompt()
+            if self._run_opted_in:
+                # An opted-in run owns profile teardown (and maybe a pending
+                # question): defer exit until its matching finished arrives.
+                if not self._run_closing:
+                    self._run_closing = True
+                    self.worker.request_stop()
+                event.ignore()
+                return
             self.worker.request_stop()
         event.accept()
 

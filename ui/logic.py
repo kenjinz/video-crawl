@@ -64,6 +64,26 @@ SIGN_IN_LINK_TEXT = "Sign in…"
 SIGN_IN_FAILED_TEXT = ("The sign-in window did not finish. See Activity for "
                        "the reason.")
 
+# Saved sign-in verification question: shown once on the GUI thread when the
+# saved session is signed out or could not be verified.
+SIGNIN_PROMPT_SIGNED_OUT = (
+    "You're signed out. Continue downloading without signing in?")
+SIGNIN_PROMPT_UNVERIFIED = (
+    "We couldn't verify your saved sign-in. Continue downloading without "
+    "signing in?")
+SIGNIN_PROMPT_NOTE = "Some videos may be unavailable."
+SIGNIN_CONTINUE_TEXT = "Continue without sign-in"
+SIGNIN_CANCEL_TEXT = "Cancel"
+SIGNIN_CANCELLED_TEXT = "Cancelled. Nothing was downloaded."
+SIGNIN_VERIFIED_TEXT = "Saved sign-in verified — using it for this run."
+
+
+def signin_prompt_text(status: str) -> str:
+    """The question copy for a signed-out or unverified probe status."""
+    if status == "signed_out":
+        return SIGNIN_PROMPT_SIGNED_OUT
+    return SIGNIN_PROMPT_UNVERIFIED
+
 
 def sign_in_check_tooltip(origin: str) -> str:
     """The checkbox tooltip: the origin whose saved sign-in is reused."""
@@ -201,6 +221,9 @@ def download_result_text(results: dict, run: RunState) -> str:
     run.pages is the number of pages the run was asked to process, run.stop
     its stop state; together they tell a short result from a full one.
     """
+    if (results.get("signin_cancelled")
+            or results.get("reason") == "signin_cancelled"):
+        return SIGNIN_CANCELLED_TEXT
     done, failed = len(results["downloaded"]), len(results["failed"])
     skipped = len(results["skipped"])
     watched = results.get("watched_skipped", 0)
@@ -241,6 +264,9 @@ def marker_result_text(summary: dict) -> str:
     # After a stop the backend counts what it never got to as skipped.
     unfinished_counts = f"{done} downloaded, {failed} failed, {skipped} unfinished"
     reason, pages = summary.get("reason"), summary.get("pages_scanned", 0)
+    if (summary.get("signin_cancelled")
+            or reason == "signin_cancelled"):
+        return SIGNIN_CANCELLED_TEXT
     if summary.get("matched"):
         # A stop asked for after the last video does not make the run stopped.
         if reason == "stopped" and (skipped or total != done + failed):

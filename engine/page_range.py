@@ -5,6 +5,7 @@ nothing; a later page that can't be reached ends the run with what it has.
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 from typing import List, Optional
 
 from analyzer.crawl import PageResult
@@ -17,16 +18,29 @@ from engine.signin import SIGN_IN_WALL_MESSAGE, SignInWallError
 from engine.site_profile import is_sign_in_wall
 
 
+@asynccontextmanager
+async def _session_scope(config, log, session_cls, borrowed):
+    """Use a borrowed session without closing it; otherwise own a fresh one."""
+    if borrowed is not None:
+        yield borrowed
+    else:
+        async with session_cls(config, log) as own:
+            yield own
+
+
 class PageRangeRun:
     """One Page range run. ``request_stop`` finishes the current video, then stops."""
 
     def __init__(self, config: dict, log, session_cls=EngineSession,
-                 resolver_cls=VideoResolver, on_progress=None):
+                 resolver_cls=VideoResolver, on_progress=None, *,
+                 session=None, first_page=None):
         self.config = config
         self.log = log
         self.session_cls = session_cls
         self.resolver_cls = resolver_cls
         self.on_progress = on_progress
+        self._borrowed_session = session
+        self._borrowed_first_page = first_page
         self._current_id = None
         self._stop = False
 
@@ -58,15 +72,27 @@ class PageRangeRun:
         start = max(1, int(pagination.get("start_page", 1)))
         end = max(start, int(pagination.get("end_page", start)))
         signed = site_profile.is_enabled(self.config, page_url_in)
+        # A borrowed first listing is consumed exactly once at the initial
+        # render; the caller's verified session stays open through the flow.
+        first_page = self._borrowed_first_page
+        self._borrowed_first_page = None
 
-        async with self.session_cls(self.config, self.log) as session:
+        async with _session_scope(self.config, self.log, self.session_cls,
+                                  self._borrowed_session) as session:
             if signed:
                 # A signed job never logs a raw URL: query, fragment,
                 # credentials or a tokenized path never ride along.
                 self.log(f"Reading: {site_profile.log_safe_url(page_url_in)}")
             else:
                 self.log(f"Reading: {page_url_in}")
-            first = await session.render(page_url_in)
+            try:
+                first = (first_page if first_page is not None
+                         else await session.render(page_url_in))
+            except SignInWallError:
+                if not signed:
+                    raise
+                self._stop_for_sign_in_wall(results)
+                return results
             if signed and is_sign_in_wall(first):
                 # Before listing analysis: a confirmed wall is not a site we
                 # "could not understand", and it never downloads anything.
@@ -87,7 +113,13 @@ class PageRangeRun:
             extra = {"on_percent": self._on_percent} if self.on_progress else {}
             resolver = self.resolver_cls(session, self.config, self.log, NameAllocator(),
                                          **extra)
-            current = await self._reach(session, model, page_url_in, first, 1, start)
+            try:
+                current = await self._reach(session, model, page_url_in, first, 1, start)
+            except SignInWallError:
+                if not signed:
+                    raise
+                self._stop_for_sign_in_wall(results)
+                return results
             if current is None:
                 if self._stop:
                     self.log(f"Stopped by user before page {start}")
@@ -151,8 +183,14 @@ class PageRangeRun:
                 if self._stop or n == end:
                     break
                 await asyncio.sleep(pagination.get("delay_between_pages", 0) / 1000)
-                current = await self._reach(session, model, page_url_in, current, n, n + 1,
-                                            previous_first)
+                try:
+                    current = await self._reach(session, model, page_url_in, current, n, n + 1,
+                                                previous_first)
+                except SignInWallError:
+                    if not signed:
+                        raise
+                    self._stop_for_sign_in_wall(results)
+                    return results
                 if current is None:
                     if self._stop:
                         self.log(f"Stopped by user at page {n + 1}")

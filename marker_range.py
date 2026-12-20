@@ -9,6 +9,7 @@ no downloads. Design: ``docs/ai/design/2026-12-15-feature-headless-engine.md``.
 import asyncio
 import re
 import unicodedata
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import List, Optional
 
@@ -107,13 +108,26 @@ class MarkerScanResult:
         return self.marker
 
 
+@asynccontextmanager
+async def _session_scope(config, log, borrowed):
+    """Use a borrowed session without closing it; otherwise own a fresh one."""
+    if borrowed is not None:
+        yield borrowed
+    else:
+        async with EngineSession(config, log) as own:
+            yield own
+
+
 class MarkerRangeDownloader:
     """Scan a listing newest-first; download up to (excluding) the first match."""
 
-    def __init__(self, config: dict, log_callback=None, on_progress=None):
+    def __init__(self, config: dict, log_callback=None, on_progress=None, *,
+                 session=None, first_page=None):
         self.config = config
         self.log = log_callback or print
         self.on_progress = on_progress
+        self._borrowed_session = session
+        self._borrowed_first_page = first_page
         self._current_id = None
         self._stop_requested = False
         self._progress = {"scanned": 0, "queued": 0, "completed": 0, "failed": 0}
@@ -141,6 +155,10 @@ class MarkerRangeDownloader:
             return override
         return int(self.config.get("marker_scan_max_pages", 50))
 
+    def _wall_result(self, pages_scanned: int) -> MarkerScanResult:
+        self.log(f"ERROR: {SIGN_IN_WALL_MESSAGE}")
+        return MarkerScanResult(False, None, [], pages_scanned, "signin_required")
+
     async def _render_twice(self, session, url: str, n: int, signed: bool = False):
         """Render with one retry: a transient failure is not the catalog's end."""
         page = await session.render(url)
@@ -158,8 +176,11 @@ class MarkerRangeDownloader:
                    session=None) -> MarkerScanResult:
         """Scan pages 1..max_pages for ``query``; collect cards before the first match."""
         if session is None:
-            async with EngineSession(self.config, self.log) as own:
-                return await self.scan(category_url, query, max_pages, exact, own)
+            if self._borrowed_session is not None:
+                session = self._borrowed_session
+            else:
+                async with EngineSession(self.config, self.log) as own:
+                    return await self.scan(category_url, query, max_pages, exact, own)
 
         cap = self._max_pages(max_pages)
         delay = (self.config.get("pagination") or {}).get("delay_between_pages", 0) / 1000.0
@@ -184,17 +205,39 @@ class MarkerRangeDownloader:
                     self.log(f"[scan] page {n}: {site_profile.log_safe_url(url)}")
                 else:
                     self.log(f"[scan] page {n}: {url}")
-                page = await self._render_twice(session, url, n, signed)
+                first_page = self._borrowed_first_page
+                self._borrowed_first_page = None
+                if first_page is not None:
+                    # Consumed exactly once: the verified probe already
+                    # rendered this initial listing in the borrowed session.
+                    page = first_page
+                else:
+                    try:
+                        page = await self._render_twice(session, url, n, signed)
+                    except SignInWallError:
+                        if not signed:
+                            raise
+                        return self._wall_result(pages_scanned)
             elif model.pagination == "template":
                 url = page_url(category_url, n, model.template)
                 if signed:
                     self.log(f"[scan] page {n}: {site_profile.log_safe_url(url)}")
                 else:
                     self.log(f"[scan] page {n}: {url}")
-                page = await self._render_twice(session, url, n, signed)
+                try:
+                    page = await self._render_twice(session, url, n, signed)
+                except SignInWallError:
+                    if not signed:
+                        raise
+                    return self._wall_result(pages_scanned)
             elif model.pagination == "click":
                 self.log(f"[scan] page {n}: clicking to it")
-                page = await session.click_next(n, previous_first)
+                try:
+                    page = await session.click_next(n, previous_first)
+                except SignInWallError:
+                    if not signed:
+                        raise
+                    return self._wall_result(pages_scanned)
                 if page is None:
                     self.log(f"[scan] page {n} could not be reached — stopping.")
                     return MarkerScanResult(False, None, [], pages_scanned, "empty_page")
@@ -226,7 +269,12 @@ class MarkerRangeDownloader:
                 if model.pagination == "template":
                     first_url = page_url(category_url, 1, model.template)
                     if first_url != (page.url or category_url) and first_url != category_url:
-                        page = await self._render_twice(session, first_url, 1)
+                        try:
+                            page = await self._render_twice(session, first_url, 1)
+                        except SignInWallError:
+                            if not signed:
+                                raise
+                            return self._wall_result(pages_scanned)
                         if not page.success:
                             return MarkerScanResult(False, None, [], pages_scanned,
                                                     "render_failed")
@@ -284,6 +332,9 @@ class MarkerRangeDownloader:
                 summary["checkpoint_candidate"] = result.marker.text
             return summary
         if session is None:
+            if self._borrowed_session is not None:
+                return await self._download(cards, summary,
+                                            self._borrowed_session)
             async with EngineSession(self.config, self.log) as own:
                 return await self._download(cards, summary, own)
         return await self._download(cards, summary, session)
@@ -382,7 +433,8 @@ class MarkerRangeDownloader:
         if recorded:
             self.log("Using the card text recorded for this downloaded file name.")
             query = recorded
-        async with EngineSession(self.config, self.log) as session:
+        async with _session_scope(self.config, self.log,
+                                  self._borrowed_session) as session:
             scan = await self.scan(category_url, query, max_pages, exact, session)
             if scan.matched:
                 self.log(f"Marker matched: '{scan.marker.text}'. "

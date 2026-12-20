@@ -735,3 +735,24 @@ async def test_marker_blank_card_text_falls_back_to_video_position(monkeypatch):
         await dl.run(_LISTING, "bravo")
     page = next(e for e in events if e["kind"] == "page")
     assert [v["title"] for v in page["videos"]] == ["Video 1"]
+
+
+@pytest.mark.parametrize("exact", [True, False])
+async def test_verified_first_listing_preserves_marker_exactness(exact):
+    labels = [("a", "[X] Alpha"), ("b", "[Y] Bravo")]
+    first = await _pages(labels)(_LISTING)
+    rendered = []
+
+    async def render(url):
+        rendered.append(url)
+        return _listing_page(url, "")
+
+    with _engine(render):
+        async with marker_range.EngineSession(_CFG) as borrowed:
+            runner = MarkerRangeDownloader(_CFG, session=borrowed, first_page=first)
+            result = await runner.run(_LISTING, "Y Bravo.mp4", max_pages=1, exact=exact)
+
+    assert rendered == []
+    assert result["exact_match"] is exact
+    assert result["matched"] is not exact
+    assert _Resolver.fetched == ([] if exact else [_vid("a")])
