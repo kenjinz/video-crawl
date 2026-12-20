@@ -9,6 +9,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from qfluentwidgets import InfoBar, InfoBarPosition, MessageBox
 
+import ui.logic as logic
+
 
 def ask_directory(parent, title: str, start_dir: str) -> str:
     """Ask for one existing directory; "" when the picker is cancelled."""
@@ -41,6 +43,48 @@ def show_error_box(parent, title: str, text: str) -> None:
     box = MessageBox(title, text, parent)
     box.cancelButton.hide()
     box.exec()
+
+
+def ask_continue_without_signin(parent, status: str, on_answer):
+    """Ask once, nonblocking, whether to continue without saved sign-in.
+
+    A parented non-modal QMessageBox shown with ``show()``; the caller's
+    ``on_answer(continue_guest)`` is called exactly once on the GUI thread.
+    Cancel is the default and Escape button; closing or any unexpected path
+    settles as "do not continue" — only the explicit Continue button can
+    authorize a guest run.
+    """
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setWindowTitle("Saved sign-in")
+    box.setText(logic.signin_prompt_text(status))
+    box.setInformativeText(logic.SIGNIN_PROMPT_NOTE)
+    continue_button = box.addButton(
+        logic.SIGNIN_CONTINUE_TEXT, QMessageBox.ButtonRole.AcceptRole)
+    cancel_button = box.addButton(
+        logic.SIGNIN_CANCEL_TEXT, QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(cancel_button)
+    box.setEscapeButton(cancel_button)
+    box.setWindowModality(Qt.WindowModality.NonModal)
+    answered = {"done": False}
+
+    def _finish(answer: bool) -> None:
+        if answered["done"]:
+            return
+        answered["done"] = True
+        try:
+            on_answer(bool(answer))
+        except Exception:  # noqa: BLE001 - a stale callback must not crash Qt
+            pass
+
+    def _on_button(clicked) -> None:
+        _finish(clicked is continue_button)
+
+    box.buttonClicked.connect(_on_button)
+    box.finished.connect(lambda _result: _finish(False))
+    box.finished.connect(box.deleteLater)
+    box.show()
+    return box
 
 
 def show_error_bar(parent, title: str, text: str):

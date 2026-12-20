@@ -18,9 +18,11 @@ the same cross-process :class:`ProfileLock` beside the directory before
 opening Chromium, and hold it through actual closure.
 """
 
+import copy
 import hashlib
 import ipaddress
 import re
+import unicodedata
 from pathlib import Path
 from typing import List, Optional
 from urllib.parse import urlsplit
@@ -55,6 +57,17 @@ PROFILE_IN_USE_MESSAGE = (
 
 PROFILE_DIR_FAILED_MESSAGE = (
     "The app's saved-profile directory could not be created or kept.")
+
+SIGNIN_CONFIG_INCONSISTENT_MESSAGE = (
+    "The saved sign-in setting for this run is inconsistent. Start the run again.")
+
+# Tri-state rendered saved-sign-in probe result.
+SIGNED_IN = "signed_in"
+SIGNED_OUT = "signed_out"
+UNVERIFIED = "unverified"
+
+# The legacy shared profile escape hatch; a clean guest fallback clears it.
+_USER_DATA_DIR_KEY = "chrome_user_data_dir"
 
 
 # --------------------------------------------------------------------------- #
@@ -209,6 +222,69 @@ def signed_origin(config: dict, url: str = "") -> str:
     candidate = (url or "").strip() or runtime_origin(config)
     key = _origin_or_none(candidate)
     return key if key and key in enabled_origins(config) else ""
+
+
+def has_runtime_opt_in(config: dict) -> bool:
+    """True when the private runtime opt-in is explicitly present on a run."""
+    if not isinstance(config, dict) or RUNTIME_ORIGIN_KEY not in config:
+        return False
+    value = config.get(RUNTIME_ORIGIN_KEY)
+    if value is None:
+        return False
+    if isinstance(value, str) and not value.strip():
+        return False
+    return True
+
+
+def validate_runtime_opt_in(config: dict, url: str = "") -> str:
+    """The runtime origin, or ``ProfileError`` when the explicit opt-in is not
+    consistent with the submitted URL and the enabled-origins list.
+
+    A saved preference alone never reaches this check. A run that explicitly
+    opted in must never silently fall back to the legacy shared profile.
+    """
+    if not has_runtime_opt_in(config):
+        return ""
+    value = (config or {}).get(RUNTIME_ORIGIN_KEY)
+    try:
+        if not isinstance(value, str):
+            raise ValueError("the runtime origin is not a string")
+        opt_in = origin_key(value)
+        if url and str(url).strip():
+            expected = origin_key(url)
+            if expected != opt_in:
+                raise ValueError("the runtime origin does not match the URL")
+        if opt_in not in enabled_origins(config):
+            raise ValueError("the origin is not enabled")
+        return opt_in
+    except ValueError as exc:
+        raise ProfileError(SIGNIN_CONFIG_INCONSISTENT_MESSAGE) from exc
+
+
+def resolve_signed_origin(config: dict, url: str = "") -> str:
+    """The dedicated profile origin for an engine run, failing closed.
+
+    An explicit runtime opt-in is validated (it must match the URL and be
+    enabled); without one, direct construction keeps the explicit-URL
+    behavior of :func:`signed_origin`.
+    """
+    if has_runtime_opt_in(config):
+        return validate_runtime_opt_in(config, url)
+    return signed_origin(config, url)
+
+
+def guest_config(config: dict) -> dict:
+    """A deep-copied public snapshot with every saved profile disabled.
+
+    The original snapshot is never mutated: the runtime origin, saved
+    origins and legacy shared profile dir are removed on the copy only, so
+    an explicitly approved guest run opens a fresh nonpersistent profile.
+    """
+    guest = copy.deepcopy(config)
+    guest.pop(RUNTIME_ORIGIN_KEY, None)
+    guest[CONFIG_ORIGIN_LIST_KEY] = []
+    guest[_USER_DATA_DIR_KEY] = ""
+    return guest
 
 
 def log_safe_url(url: str) -> str:
@@ -370,22 +446,10 @@ def _password_form_replaces_content(soup) -> bool:
             and len(soup.find_all("a", href=True)) <= _DOMINANT_MAX_LINKS)
 
 
-def is_sign_in_wall(page) -> bool:
-    """Strong login evidence only; anything weaker is not a wall.
-
-    Counts: HTTP 401; a clear login redirect with a visible password form;
-    a dominant password form replacing the expected content — where
-    playable-media markup counts as the expected content and suppresses
-    the claim. Incidental header "Sign in" links, hidden forms (hidden
-    attribute or inline CSS), bare 403s, empty listings and generic
-    extraction errors are deliberately ignored — a wrong claim would
-    stop a healthy run.
-    """
+def _has_explicit_login_form(page) -> bool:
+    """True only for rendered password-form login evidence (no bare status)."""
     from bs4 import BeautifulSoup  # lazy: keeps importing this module cheap
 
-    status = getattr(page, "status_code", None) or 0
-    if status == 401:
-        return True
     html = getattr(page, "raw_html", "") or getattr(page, "html", "") or ""
     if not html:
         return False
@@ -397,6 +461,113 @@ def is_sign_in_wall(page) -> bool:
     if _login_path(getattr(page, "url", "")):
         return True
     return _password_form_replaces_content(soup)
+
+
+def is_sign_in_wall(page) -> bool:
+    """Strong login evidence only; anything weaker is not a wall.
+
+    Counts: HTTP 401; a clear login redirect with a visible password form;
+    a dominant password form replacing the expected content — where
+    playable-media markup counts as the expected content and suppresses
+    the claim. Incidental header "Sign in" links, hidden forms (hidden
+    attribute or inline CSS), bare 403s, empty listings and generic
+    extraction errors are deliberately ignored — a wrong claim would
+    stop a healthy run.
+    """
+    status = getattr(page, "status_code", None) or 0
+    if status == 401:
+        return True
+    return _has_explicit_login_form(page)
+
+
+# --------------------------------------------------------------------------- #
+# Positive rendered sign-in evidence (pure classifier)
+# --------------------------------------------------------------------------- #
+
+_LOGOUT_LABELS = frozenset({
+    "log out", "logout", "log off", "logoff",
+    "sign out", "signout", "sign off", "signoff",
+})
+_LABEL_SEPARATORS_RE = re.compile(r"[_\-\u2010-\u2015]+")
+_LABEL_EDGE_RE = re.compile(r"^[^a-z0-9]+|[^a-z0-9]+$")
+
+
+def normalize_accessible_label(text: str) -> str:
+    """Normalize an accessible label the same way the browser predicate does."""
+    value = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    value = _LABEL_SEPARATORS_RE.sub(" ", value)
+    value = re.sub(r"\s+", " ", value).strip()
+    return _LABEL_EDGE_RE.sub("", value)
+
+
+def is_logout_label(label: str) -> bool:
+    """True for an explicit normalized logout/sign-out label only."""
+    return normalize_accessible_label(label) in _LOGOUT_LABELS
+
+
+def has_positive_signin_evidence(rendered_evidence) -> bool:
+    """True only for positive rendered logout-control evidence.
+
+    The browser predicate returns a mapping with ``visible_logout=True``
+    (visible control) or ``logout_control=True`` (bounded collapsed account
+    disclosure); a plain bool is also accepted for pure classifier callers.
+    """
+    if rendered_evidence is True:
+        return True
+    if isinstance(rendered_evidence, dict):
+        return (rendered_evidence.get("visible_logout") is True
+                or rendered_evidence.get("logout_control") is True)
+    return False
+
+
+def classify_signin_status(page, origin: str, *, rendered_evidence=None) -> str:
+    """Classify a rendered listing page as signed_in / signed_out / unverified.
+
+    Wall evidence wins. Signed in requires a successful, nonempty 2xx
+    response on the expected origin with the final navigation URL matching
+    the page, plus positive rendered logout-control evidence. Everything
+    else is unverified.
+    """
+    try:
+        expected = origin_key(origin)
+    except ValueError:
+        return UNVERIFIED
+    if page is None:
+        return UNVERIFIED
+    try:
+        page_origin = origin_key(getattr(page, "url", "") or "")
+    except ValueError:
+        page_origin = ""
+    same_origin = page_origin == expected
+    if same_origin:
+        # Strong wall evidence on the signed origin has precedence over any
+        # positive header markup.
+        if is_sign_in_wall(page):
+            return SIGNED_OUT
+    else:
+        # A foreign origin's bare HTTP 401 is not evidence about this sign-in;
+        # only a genuine explicit rendered login form can still be a wall.
+        if _has_explicit_login_form(page):
+            return SIGNED_OUT
+        return UNVERIFIED
+    if not getattr(page, "success", False):
+        return UNVERIFIED
+    status = getattr(page, "status_code", None)
+    if not isinstance(status, int) or isinstance(status, bool):
+        return UNVERIFIED
+    if not (200 <= status < 300):
+        return UNVERIFIED
+    try:
+        if origin_key(getattr(page, "url", "") or "") != expected:
+            return UNVERIFIED
+    except ValueError:
+        return UNVERIFIED
+    html = getattr(page, "raw_html", "") or getattr(page, "html", "") or ""
+    if not html.strip():
+        return UNVERIFIED
+    if has_positive_signin_evidence(rendered_evidence):
+        return SIGNED_IN
+    return UNVERIFIED
 
 
 # --------------------------------------------------------------------------- #

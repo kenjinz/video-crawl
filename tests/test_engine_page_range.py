@@ -476,3 +476,22 @@ async def test_page_range_blank_card_text_falls_back_to_video_position(monkeypat
     events, _ = await run_events(run_config(), GRID)
     assert [v["title"] for v in events[0]["videos"]] == [
         "Video 1", "Video 2", "Video 3"]
+
+
+async def test_verified_first_listing_preserves_from_page_and_session_ownership():
+    first = fixture_page("grid/list.html", GRID)
+    second = fixture_page("grid/list_p2.html", GRID_P2)
+    FakeSession.reset({GRID_P2: second})
+    cfg = run_config(2, 2)
+
+    async with FakeSession(cfg) as borrowed:
+        runner = PageRangeRun(cfg, lambda _m: None, session_cls=FakeSession,
+                              resolver_cls=FakeResolver, session=borrowed,
+                              first_page=first)
+        result = await runner.run(GRID)
+        assert not FakeSession.closed
+
+    assert FakeSession.closed
+    assert FakeSession.rendered == [GRID_P2]
+    assert [card.text for card in FakeResolver.fetched] == ["Cold Spring", "Red Kite"]
+    assert result["pages_processed"] == 1
